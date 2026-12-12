@@ -8,6 +8,7 @@ import org.codehaus.mojo.animal_sniffer.logging.Logger;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.Collections;
 import java.util.Set;
 
 /** 对 jar 做签名核对，返回 "Undefined reference" 行（可能多行，以换行分隔）。 */
@@ -35,6 +36,8 @@ public final class ArtifactSniffer {
         };
         try (FileInputStream in = new FileInputStream(signature)) {
             SignatureChecker checker = new SignatureChecker(in, ignoredPackages, logger);
+            // 默认 sourcePath 为 null，visitSource 回调会 NPE；无源码定位需求，置空列表
+            checker.setSourcePath(Collections.emptyList());
             checker.setCheckJars(true);
             checker.process(jarFile);
         }
