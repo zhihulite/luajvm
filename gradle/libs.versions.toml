@@ -48,7 +48,9 @@ androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "w
 
 # Google
 junit = { module = "junit:junit", version.ref = "junit" }
-material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+# 定制 material 由 JitPack 从 zhihulite/material-components-android 构建
+# （F-Droid 不接受自建 raw.githubusercontent Maven 仓库）
+material = { group = "com.github.zhihulite", name = "material-components-android", version.ref = "material" }
 
 # Third-party
 glide = { group = "com.github.bumptech.glide", name = "glide", version.ref = "glide" }
