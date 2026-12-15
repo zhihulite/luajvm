@@ -1293,9 +1293,9 @@ public final class StringFormat {
         String fmt = args.checkJavaString(1);
         LuaString s = args.checkstring(2);
         int ld = s.shrlen;
-        int pos = args.arg(3).isnil() ? 1 : args.arg(3).checkint();
-        pos = StringLib.posrelat(pos, ld);
-        if (pos - 1 > ld) throw LuaErrors.errorObject("initial position out of string");
+        long startPos = Math.max(1L, StringLib.posrelat(LuaErrors.optLong(args, 3, 1), ld));
+        if (startPos - 1 > ld) LuaErrors.argError(3, "initial position out of string");
+        int pos = (int) startPos;
         Header h = new Header();
         ArrayList<LuaValue> results = new ArrayList<>();
         int[] fpos = {0};
@@ -1308,7 +1308,7 @@ public final class StringFormat {
             int ntoalign = (int) out[2];
 
             if (ntoalign + size > ld - (pos - 1)) {
-                throw LuaErrors.errorObject("data string too short");
+                LuaErrors.argError(2, "data string too short");
             }
             pos += ntoalign;
             switch (opt) {
@@ -1349,11 +1349,10 @@ public final class StringFormat {
                 }
                 case KSTRING: {
                     long lenL = unpackInt(s, pos - 1, (int) size, h.islittle, false);
-                    int len = (int) lenL;
-
-                    if (len > ld - (pos - 1) - size) {
-                        throw LuaErrors.errorObject("data string too short");
+                    if (lenL < 0 || lenL > ld - (pos - 1) - size) {
+                        LuaErrors.argError(2, "data string too short");
                     }
+                    int len = (int) lenL;
                     pos += size;
                     LuaString sub = LuaString.newLstr(s.contents, pos - 1, len);
                     results.add(sub);

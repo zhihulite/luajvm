@@ -400,7 +400,8 @@ public final class CodeGen {
     private static void savelineinfo(FuncState fs, Prototype f, int line) {
         int linedif = line - fs.previousline;
         int pc = fs.pc - 1;
-        if (Math.abs(linedif) >= LIMLINEDIFF || fs.iwthabs++ >= MAXIWTHABS) {
+        // java diff: C 的 lu_byte 按无符号计数，128 是绝对行号的写入阈值。
+        if (Math.abs(linedif) >= LIMLINEDIFF || Byte.toUnsignedInt(fs.iwthabs++) >= MAXIWTHABS) {
             int slot = fs.nabslineinfo * 2;
             if (slot + 1 >= f.abslineinfo.length) {
                 f.abslineinfo = Arrays.copyOf(f.abslineinfo, Math.max(f.abslineinfo.length * 2, MIN_ABSLINEINFO_SIZE));
@@ -1499,6 +1500,8 @@ public final class CodeGen {
         long i2 = e2.ival;
         if (!(fitsC(i2) && fitsC(-i2)))
             return false;
+        if (event == TM_SUB && i2 == 0)
+            return false;  // -0.0 减去整数零须保留负号
         int v2 = (int) i2;
         finishbinexpval(fs, e1, e2, op, int2sC(-v2), 0, line, OP_MMBINI, event);
         // java-only: SETARG_B把原始b还给metamethod (a-b编码为a+(-b))

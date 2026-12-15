@@ -22,8 +22,6 @@ public final class LuaConfig {
     private static volatile String sTag = DEFAULT_TAG;
     private static volatile int sHttpTimeout = 6000;
     private static volatile int sIoPoolSize = Math.max(2, Runtime.getRuntime().availableProcessors());
-    // 默认 false 走平台默认信任：HttpCore 在首次请求时惰性读此旋钮，逐连接装配 trust-all factory
-    private static volatile boolean sSslTrustAll = false;
     private static volatile LogLevel sLogLevel = LogLevel.DEBUG;
 
     /**
@@ -74,12 +72,15 @@ public final class LuaConfig {
         sHttpTimeout = clamp(timeoutMs, MIN_TIMEOUT, MAX_TIMEOUT);
     }
 
+    /** @deprecated HTTPS 使用宿主的 Android 证书信任配置。 */
+    @Deprecated
     public static boolean isSslTrustAll() {
-        return sSslTrustAll;
+        return false;
     }
 
+    /** @deprecated 保留 Lua 调用签名，证书信任由宿主的网络安全配置管理。 */
+    @Deprecated
     public static void setSslTrustAll(boolean trustAll) {
-        sSslTrustAll = trustAll;
     }
 
     // ==================== 线程池配置 ====================
@@ -198,7 +199,7 @@ public final class LuaConfig {
                 + "  tag: " + sTag + "\n"
                 + "  httpTimeout: " + sHttpTimeout + "\n"
                 + "  ioPoolSize: " + sIoPoolSize + "\n"
-                + "  sslTrustAll: " + sSslTrustAll + "\n"
+                + "  sslTrustAll: " + isSslTrustAll() + "\n"
                 + "  logLevel: " + sLogLevel;
         Log.d(sTag, config);
     }

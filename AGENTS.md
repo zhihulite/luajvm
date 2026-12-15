@@ -268,9 +268,9 @@ APK 层含一个端到端页面测试：真实 `LuaActivity` 跑 `androidTest/as
 
 ## 制品发布
 
-- 只有 `luajvm-core` 与 `luajvm-android` 发布，坐标 `io.github.zhihulite`，
-  版本统一在 `gradle.properties` 的 `luajvmVersion`。
-- 只有 core 与 android 可发布：根 `build.gradle` 的 `publishableModules` 白名单未列名的模块
+- `luajvm-core`、`luajvm-core-android` 和 `luajvm-android` 在 `io.github.zhihulite` 下独立发布，
+  共用 `gradle.properties` 的 `luajvmVersion`。Android 平台层通过 `api` 传递依赖兼容核心。
+- 根 `build.gradle` 的 `publishableModules` 白名单未列名的模块
   一旦应用 `maven-publish` 即构建失败。
 - 发布目标是 `zhihulite/maven-repository` 的本地工作副本（`mavenRepoDir`，默认取同级目录），
   写文件后由那个仓库 git push 分发。

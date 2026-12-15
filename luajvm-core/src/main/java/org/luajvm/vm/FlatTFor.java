@@ -84,6 +84,7 @@ public final class FlatTFor {
         LuaValue[] stack = L.stack;
         final boolean ipairsMode;
         if (stack[ra] instanceof NextMark) {
+            if (!stack[ra + 3].isnil()) return false;
             ipairsMode = false;
             if (plan.needsKey) return false;   // body 读键槽：仅 ipairs 模式可供给
         } else if (stack[ra] instanceof IpairsMark) {
@@ -125,7 +126,7 @@ public final class FlatTFor {
         // 语义对齐 lbaselib.c ipairsaux（lua_geti）：t[i] 缺失即停；带 __index 的表已被 metatable guard 拒收。
         // 空洞/非整数值/数组段耗尽一律交回装箱路径判定（哈希段可能还持更大整键的稀疏表），每轮只多付一次装箱调用。
         if (ipairsMode) {
-            if (!(stack[ra + 3] instanceof LuaInteger startCtrl)) return false;
+            if (!(stack[ra + 3] instanceof LuaInteger startCtrl) || startCtrl.v < 0) return false;
             // 最小长度门槛：扁平化的固定开销（R[] 分配 + 收尾 bail 的写回与一次装箱
             //   调用）只在元素足够多时才赚得回；官方套件大量小表高频 ipairs，
             //   小表直接走装箱更划算。
@@ -170,7 +171,7 @@ public final class FlatTFor {
         byte[] arrTags = t.array_tags;
         if (arrTags != null) {
             long[] arrVals = t.array_numVals;
-            int limit = Math.min(t.lenhint, arrTags.length);
+            int limit = arrTags.length;
             for (int i = 0; i < limit; i++) {
                 byte tag = arrTags[i];
                 if (tag == 0) continue;  // 空槽
@@ -313,6 +314,7 @@ public final class FlatTFor {
                                         int A, int[] code, LuaValue[] k) {
         int bodyStart = tforprepPc + 1;
         int bodyLen = tforcallPc - bodyStart;
+        if (code[tforcallPc] >>> 24 != 2) return TFOR_REJECTED;
         if (bodyLen <= 0 || bodyLen > MAX_BODY) return TFOR_REJECTED;
         if (A + 4 >= MAX_REG) return TFOR_REJECTED;
         int valueReg = A + 4;
@@ -320,6 +322,7 @@ public final class FlatTFor {
         boolean[] liveIn = new boolean[MAX_REG];
         boolean[] regWrite = new boolean[MAX_REG];
         boolean[] written = new boolean[MAX_REG];
+        written[valueReg] = true;  // 迭代器在每次执行循环体前写入值槽。
         boolean needsKey = false;         // body 读键槽 A+3（ipairs 模式才可供给）
         int minReg = A, maxReg = A + 4;  // 窗口覆盖到值槽 A+4
 
@@ -336,6 +339,8 @@ public final class FlatTFor {
             int b = (inst >>> 16) & 0xFF;
             int c = (inst >>> 24) & 0xFF;
             int kBit = (inst >>> 15) & 1;
+            // java-only: 迭代中途除零须在原指令报错，避免重放本轮已完成的赋值。
+            if (op == Opcodes.OP_MOD || op == Opcodes.OP_IDIV) return TFOR_REJECTED;
             switch (op) {
                 case Opcodes.OP_MMBIN, Opcodes.OP_MMBINI, Opcodes.OP_MMBINK -> {
                     // 元方法回退标记：纯整数路径下是死指令，从紧凑体剥离
@@ -444,6 +449,8 @@ public final class FlatTFor {
                     if (c >= k.length) return TFOR_REJECTED;
                     LuaValue kv = k[c];
                     if (kv.tt_ != LuaValue.LUA_VNUMINT) return TFOR_REJECTED;
+                    if ((op == Opcodes.OP_MODK || op == Opcodes.OP_IDIVK) && ((LuaInteger) kv).v == 0)
+                        return TFOR_REJECTED;
                     if (!written[b] && !regWrite[b]) liveIn[b] = true;
                     ops[ni] = op;
                     opA[ni] = a;
@@ -504,6 +511,9 @@ public final class FlatTFor {
         if (ni == 0) return TFOR_REJECTED;  // 空体无意义
 
         TForPlan plan = new TForPlan();
+        for (int r = minReg; r < A; r++) {
+            if (regWrite[r]) liveIn[r] = true;
+        }
         plan.A = A;
         plan.minReg = minReg;
         plan.maxReg = maxReg;

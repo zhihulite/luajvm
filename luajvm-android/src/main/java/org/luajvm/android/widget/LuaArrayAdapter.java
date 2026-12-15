@@ -21,6 +21,7 @@ import org.luajvm.core.LuaFunction;
 import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaValue;
 
+import java.util.Locale;
 import java.util.function.Supplier;
 
 @SuppressWarnings("unused")
@@ -252,7 +253,8 @@ public class LuaArrayAdapter extends BaseAdapter implements Filterable {
                 return results;
             }
 
-            String prefixLower = prefix.toString().toLowerCase();
+            Locale locale = Locale.getDefault();
+            String prefixLower = prefix.toString().toLowerCase(locale);
             LuaTable sourceValues = guardedGet(() -> (mBaseData).copyTable());
 
             var filteredValues = new LuaTable();
@@ -261,7 +263,7 @@ public class LuaArrayAdapter extends BaseAdapter implements Filterable {
                 var value = sourceValues.get(i);
                 // table 项没有可过滤的文本（toString 是 "table: 0x…" 恒不命中）：按命中直通
                 if (value.istable()
-                        || value.toString().toLowerCase().contains(prefixLower)) {
+                        || value.toString().toLowerCase(locale).contains(prefixLower)) {
                     (filteredValues).add(value);
                 }
             }

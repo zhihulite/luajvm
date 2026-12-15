@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Message;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.GeolocationPermissions;
 import android.webkit.HttpAuthHandler;
@@ -32,9 +33,7 @@ import org.luajvm.android.api.LuaContext;
 import org.luajvm.android.api.LuaGcable;
 
 /**
- * 直通 {@link WebView}：除了 JS 桥注入与 GC 契约不添加任何行为，
- * 未覆写的设置/导航/下载等全部按 WebView 默认语义走，由 Lua 侧经
- * {@code setWebViewClient}/{@code setWebChromeClient}（Creator 委托式）自行装配。
+ * 提供 JS 桥与生命周期清理。Lua 可经 Creator 委托自定义 WebView 回调。
  */
 @SuppressWarnings("unused")
 @SuppressLint("ViewConstructor")
@@ -44,6 +43,7 @@ public class LuaWebView extends WebView implements LuaGcable {
 
     public LuaWebView(Context context) {
         super(context);
+        super.setWebViewClient(new DefaultClient());
     }
 
     public LuaWebView(LuaContext context) {
@@ -68,10 +68,20 @@ public class LuaWebView extends WebView implements LuaGcable {
     // ==================== Creator 装配入口 ====================
 
     /**
-     * 注入 Lua 侧 client（Creator 委托式）；传 {@code null} 退回 WebView 默认语义。
+     * 注入 Lua 侧 client，传 {@code null} 恢复默认客户端。
      */
     public void setWebViewClient(Creator creator) {
-        setWebViewClient(creator == null ? new WebViewClient() : new ClientAdapter(creator));
+        super.setWebViewClient(creator == null ? new DefaultClient() : new ClientAdapter(creator));
+    }
+
+    private static final class DefaultClient extends WebViewClient {
+        @Override
+        @RequiresApi(Build.VERSION_CODES.O)
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view.getParent() instanceof ViewGroup parent) parent.removeView(view);
+            view.destroy();
+            return true;
+        }
     }
 
     /**
@@ -95,8 +105,16 @@ public class LuaWebView extends WebView implements LuaGcable {
 
     @Override
     public void gc() {
+        if (mIsGced) return;
+        if (getParent() instanceof ViewGroup parent) parent.removeView(this);
         destroy();
+    }
+
+    @Override
+    public void destroy() {
+        if (mIsGced) return;
         mIsGced = true;
+        super.destroy();
     }
 
     @Override

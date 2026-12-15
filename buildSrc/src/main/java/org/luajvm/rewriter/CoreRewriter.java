@@ -21,7 +21,7 @@ public final class CoreRewriter {
     private final List<Rewrite> rewrites;
     private final String compatOwner;
 
-    private final Remapper typeRemapper = new Remapper() {
+    private final Remapper typeRemapper = new Remapper(Opcodes.ASM9) {
         @Override
         public String map(String internalName) {
             if (internalName.equals("java/lang/reflect/Executable")) return "java/lang/reflect/Member";
@@ -95,7 +95,8 @@ public final class CoreRewriter {
                 };
             }
         };
-        new ClassReader(bytes).accept(visitor, ClassReader.SKIP_FRAMES);
+        // 重写保持栈形，ClassRemapper 同步映射 StackMapTable 中的类型。
+        new ClassReader(bytes).accept(visitor, 0);
         return writer.toByteArray();
     }
 

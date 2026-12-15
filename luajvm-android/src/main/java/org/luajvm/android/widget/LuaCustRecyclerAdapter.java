@@ -6,6 +6,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.luajvm.android.R;
 import org.luajvm.android.api.LuaContext;
 import com.google.android.material.textview.MaterialTextView;
 
@@ -74,7 +75,7 @@ public class LuaCustRecyclerAdapter extends RecyclerView.Adapter<LuaCustRecycler
                 mContext.sendError("RecyclerAdapter: onCreateViewHolder", e);
             }
             MaterialTextView errorView = new MaterialTextView(mContext != null ? mContext.getContext() : viewGroup.getContext());
-            errorView.setText("Adapter Error: " + e.getMessage());
+            errorView.setText(errorView.getContext().getString(R.string.luajvm_adapter_error, e.getMessage()));
             errorView.setPadding(16, 16, 16, 16);
             errorView.setTextColor(0xFFFF0000);
             return new LuaCustRecyclerHolder(errorView);

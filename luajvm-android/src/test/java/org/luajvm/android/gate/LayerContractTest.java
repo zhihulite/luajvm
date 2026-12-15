@@ -56,7 +56,9 @@ public final class LayerContractTest {
             "LuaClassProxy", Map.of("(root)",
                     "luajava.override 的 code cache 兜底：sLuaContext 未初始化时回落 LuaApplication.getCodeCacheDir"));
 
-    private static final Pattern REF = Pattern.compile("org/luajvm/android/([a-z]+/)?");
+    // AGP 在命名空间根生成 R 和 R$资源类型，业务层引用资源时会同时出现这两种类名。
+    private static final Pattern REF = Pattern.compile(
+            "org/luajvm/android/(?!R(?:[$][a-z_]+)?(?![a-zA-Z0-9_$]))([a-z]+/)?");
 
     private static int checks;
     private static int failures;
@@ -121,6 +123,12 @@ public final class LayerContractTest {
         // 自证 2：把 api 塞一个假想违规必须被规则命中（规则非恒真）
         boolean wouldCatch = FORBIDDEN.get("api").contains("host");
         check("规则自证：api 禁 host 必须在规则表里", wouldCatch, "FORBIDDEN(api)");
+        check("资源类和根包业务类可区分",
+                !REF.matcher("org/luajvm/android/R").find()
+                        && !REF.matcher("Lorg/luajvm/android/R$string;").find()
+                        && REF.matcher("org/luajvm/android/LuaApplication").find()
+                        && REF.matcher("org/luajvm/android/RootActivity").find(),
+                "R / R$string / LuaApplication / RootActivity");
 
         System.out.println(failures == 0
                 ? "LayerContractTest: PASS (" + checks + " checks, " + classes + " classes)"

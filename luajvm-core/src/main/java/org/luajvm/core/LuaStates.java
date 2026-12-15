@@ -2,6 +2,7 @@
 package org.luajvm.core;
 
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
 
 /**
  * 活动 {@link Globals} 的登记表。
@@ -49,21 +50,16 @@ final class LuaStates {
         if (g == null) return;
         synchronized (WRITE_LOCK) {
             WeakReference<Globals>[] cur = active;
-            // 顺带丢弃已回收的条目：注册是唯一必然随状态数增长的操作，
-            //   在此清理使表规模跟随存活状态数，无需独立的清理时机。
+            // java-only: 单遍筛选，弱引用可能随时被 GC 清空。
+            WeakReference<Globals>[] next = newArray(cur.length + 1);
             int live = 0;
             for (WeakReference<Globals> r : cur) {
                 Globals o = r.get();
                 if (o == g) return;   // 已登记
-                if (o != null) live++;
+                if (o != null) next[live++] = r;
             }
-            WeakReference<Globals>[] next = newArray(live + 1);
-            int i = 0;
-            for (WeakReference<Globals> r : cur) {
-                if (r.get() != null) next[i++] = r;
-            }
-            next[i] = new WeakReference<>(g);
-            active = next;
+            next[live++] = new WeakReference<>(g);
+            active = live == next.length ? next : Arrays.copyOf(next, live);
         }
     }
 
@@ -71,28 +67,17 @@ final class LuaStates {
         if (g == null) return;
         synchronized (WRITE_LOCK) {
             WeakReference<Globals>[] cur = active;
+            if (cur.length == 0) return;
+            WeakReference<Globals>[] next = newArray(cur.length - 1);
             int live = 0;
-            boolean found = false;
             for (WeakReference<Globals> r : cur) {
                 Globals o = r.get();
-                if (o == g) {
-                    found = true;
-                } else if (o != null) {
-                    live++;
-                }
+                if (o == null || o == g) continue;
+                if (live == next.length) return; // 所有条目都保留
+                next[live++] = r;
             }
-            if (!found && live == cur.length) return;   // 无变化
-            if (live == 0) {
-                active = EMPTY;
-                return;
-            }
-            WeakReference<Globals>[] next = newArray(live);
-            int i = 0;
-            for (WeakReference<Globals> r : cur) {
-                Globals o = r.get();
-                if (o != null && o != g) next[i++] = r;
-            }
-            active = next;
+            if (live == 0) active = EMPTY;
+            else active = live == next.length ? next : Arrays.copyOf(next, live);
         }
     }
 

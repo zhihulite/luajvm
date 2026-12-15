@@ -178,6 +178,15 @@ public abstract class LuaValue extends Varargs {
         return new LuaUserdata(o);
     }
 
+    // java-only: 宿主调用边界从目标值解析所属状态。
+    public static Globals ownerOf(LuaValue value) {
+        if (value instanceof LuaFunction function) return function.ownerGlobals;
+        if (value instanceof LuaTable table) return table.ownerGlobals;
+        if (value instanceof LuaThread thread) return thread.l_G;
+        if (value instanceof LuaUserdata userdata) return userdata.owner();
+        return null;
+    }
+
     // ====== C API 类型检查（含强制转换语义） ======
 
 

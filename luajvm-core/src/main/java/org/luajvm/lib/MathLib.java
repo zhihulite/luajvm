@@ -439,7 +439,7 @@ public class MathLib extends LuaFunction {
             double intPart = (x > 0) ? Math.floor(x) : Math.ceil(x);
 
             double fracPart = x == intPart ? 0.0 : x - intPart;
-            return varargsOf(valueOf(intPart), valueOf(fracPart));
+            return varargsOf(pushnumint(intPart), valueOf(fracPart));
         }
 
         // java-only: callOnStack  -  lmathlib.c math_modf  -  分解整数/小数部分
@@ -456,7 +456,7 @@ public class MathLib extends LuaFunction {
                 double x = f.v;
                 double intPart = (x > 0) ? Math.floor(x) : Math.ceil(x);
                 double fracPart = (x == intPart) ? 0.0 : x - intPart;
-                L.stack[L.top] = valueOf(intPart);
+                L.stack[L.top] = pushnumint(intPart);
                 L.stack[L.top + 1] = LuaFloat.valueOf(fracPart);
             } else {
                 return -1;
@@ -549,9 +549,8 @@ public class MathLib extends LuaFunction {
         // java-only: callOnStack  -  lmathlib.c math_random  -  生成随机数
         @Override
         public int callOnStack(LuaThread L, int func, int narg) {
-            long rv = nextrand();
             if (narg == 0) {
-                L.stack[L.top] = LuaFloat.valueOf(I2d(rv));
+                L.stack[L.top] = LuaFloat.valueOf(I2d(nextrand()));
                 L.top++;
                 return 1;
             }
@@ -561,13 +560,13 @@ public class MathLib extends LuaFunction {
             long up = a1.tolong();
             if (narg == 1) {
                 if (up == 0) {
-                    L.stack[L.top] = LuaInteger.valueOf(rv);
+                    L.stack[L.top] = LuaInteger.valueOf(nextrand());
                     L.top++;
                     return 1;
                 }
                 if (up < 1) return -1;
                 long n = up - 1;
-                long p = project(rv, n);
+                long p = project(nextrand(), n);
                 L.stack[L.top] = LuaInteger.valueOf(p + 1);
                 L.top++;
                 return 1;
@@ -578,7 +577,7 @@ public class MathLib extends LuaFunction {
             up = a2.tolong();
             if (low > up) return -1;
             long n = up - low;
-            long p = project(rv, n);
+            long p = project(nextrand(), n);
             L.stack[L.top] = LuaInteger.valueOf(p + low);
             L.top++;
             return 1;
@@ -596,12 +595,12 @@ public class MathLib extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
             long n1, n2;
-            if (args.isnil(1)) {
+            if (args.narg() == 0) {
                 n1 = System.nanoTime() ^ (Runtime.getRuntime().freeMemory() << 16);
                 n2 = rand.nextrand();
             } else {
                 n1 = LuaErrors.checkLong(args, 1);
-                n2 = args.arg(2).optlong(0);
+                n2 = LuaErrors.optLong(args, 2, 0);
             }
             rand.setseed(n1, n2);
             return LuaValue.varargsOf(LuaInteger.valueOf(n1), LuaInteger.valueOf(n2));

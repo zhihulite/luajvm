@@ -1,9 +1,7 @@
 package org.luajvm.android.widget;
 
-import android.annotation.SuppressLint;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.Animation;
@@ -39,7 +37,6 @@ public class LuaAdapter extends BaseAdapter implements Filterable {
     private LuaTable mLayout;
     private LuaTable mData;
     private LuaTable mTheme;
-    private CharSequence mPrefix;
     private LuaFunction mAnimationUtil;
     private boolean mNotifyOnChange = true;
     private boolean mUpdating;
@@ -70,25 +67,7 @@ public class LuaAdapter extends BaseAdapter implements Filterable {
         mLayoutLoader.load(mLayout, new LuaTable());
     }
 
-    @SuppressLint("HandlerLeak")
-    private final Handler mHandler = new Handler(Looper.getMainLooper()) {
-        @Override
-        public void handleMessage(Message msg) {
-            if (msg.what == 0) {
-                notifyDataSetChanged();
-            } else {
-                try {
-                    LuaTable newValues = new LuaTable();
-                    JavaCall.call(mLuaFilter, mBaseData, newValues, mPrefix);
-                    mData = newValues;
-                    notifyDataSetChanged();
-                } catch (LuaError e) {
-                    mContext.sendError("performFiltering", e);
-                }
-            }
-        }
-    };
-
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
     // java-only: 全部键数（数组段+哈希段），等价 luajpp 的 LuaTable.size()。
     //   next 全量遍历 O(n)：仅构造期调用（滚动路径不经过）；进高频路径前须缓存结果
     private static int entryCount(LuaTable t) {
@@ -279,7 +258,7 @@ public class LuaAdapter extends BaseAdapter implements Filterable {
     }
 
     @CallLuaFunction(value = CallLuaFunction.Thread.MAIN,
-            note = "performFiltering 在 worker 线程，但本类用 mHandler(mainLooper) 弹回主线程再调")
+            note = "Filter.publishResults 在主线程发布 Lua 过滤结果")
     public void setFilter(LuaFunction filter) {
         mLuaFilter = filter;
     }
@@ -291,27 +270,26 @@ public class LuaAdapter extends BaseAdapter implements Filterable {
     private class ArrayFilter extends Filter {
         @Override
         protected FilterResults performFiltering(CharSequence prefix) {
-            mPrefix = prefix;
-            if (mData == null) return new FilterResults();
-            if (mLuaFilter != null) {
-                // Lua 过滤器只能安全地在主线程跑（见 mHandler）：把过滤请求弹回主线程，
-                // 此处返回当前快照。绝不能返回 null——框架 Filter 不判空，直接 NPE 崩。
-                mHandler.sendEmptyMessage(1);
-                var async = new FilterResults();
-                async.values = mData;
-                async.count = mData.length();
-                return async;
-            }
-
-            var results = new FilterResults();
-            results.values = mData;
-            results.count = mData.length();
-            return results;
+            // Filter 将同一次请求的 constraint 和结果一起交给主线程。
+            return new FilterResults();
         }
 
         @Override
         protected void publishResults(CharSequence constraint, FilterResults results) {
-            mData = (LuaTable) results.values;
+            if (mContext.getLuaState() == null) return;
+            if (mLuaFilter != null) {
+                try {
+                    LuaTable filtered = new LuaTable();
+                    JavaCall.call(mLuaFilter, mBaseData, filtered, constraint);
+                    mData = filtered;
+                } catch (LuaError e) {
+                    mContext.sendError("performFiltering", e);
+                }
+            } else {
+                mData = mBaseData;
+            }
+            results.values = mData;
+            results.count = mData.length();
             if (results.count > 0) notifyDataSetChanged();
             else notifyDataSetInvalidated();
         }

@@ -26,6 +26,8 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +55,8 @@ public class LuaClassProxy {
     }
 
     public static Object callSuper(Object obj, Method method, Set<String> proxyNames, Object... args) throws Throwable {
+        if (canOverride(method) && isProxy(obj.getClass()))
+            return ProxyBuilder.callSuper(obj, method, args);
         if (proxyNames != null && proxyNames.contains(method.getName())) {
             try {
                 return ProxyBuilder.callSuper(obj, method, args);
@@ -70,7 +74,7 @@ public class LuaClassProxy {
      * 在同名重载里挑一个：按 Lua-&gt;Java 强转分数选最优，全不可强转时退回第一个参数个数相符的。
      *
      * @param firstArgIndex {@code candidates} 的第一个形参对应的实参下标（1 基）。
-     *            {@code SuperMethodFn}（{@code super.name(...)}）传 1，{@code Dispatch}（{@code super("name", ...)}）传 2 ——
+     *            {@code SuperMethodFn}（{@code super.name(...)}）传 1，{@code Dispatch}（{@code super("name", ...)}）传 3
      *            **必须由调用方给**：两条路径的实参起点不同，写死一个值会让另一条错位一格。
      */
     private static Method match(List<Method> candidates, int argCount, Varargs args, int firstArgIndex) {
@@ -150,7 +154,7 @@ public class LuaClassProxy {
                 b.constructorArgTypes(parameterTypes).constructorArgValues(ctorArgs);
             } else {
                 if (hasConstructor(Context.class)) {
-                    b.constructorArgTypes(Context.class).constructorArgValues(luaContext.getContext());
+                    b.constructorArgTypes(Context.class).constructorArgValues(hostContext);
                 } else if (!hasConstructor()) {
                     throw LuaErrors.errorObject("no suitable constructor for: " + type.getName());
                 }
@@ -237,7 +241,7 @@ public class LuaClassProxy {
 
     public static class LuaHandler implements InvocationHandler {
         private final LuaValue handler;
-        private final Map<Integer, LuaValue> superTableCache = new HashMap<>();
+        private final Map<Object, LuaValue> superTableCache = new IdentityHashMap<>();
         private final Set<String> proxyNames;
         private LuaContext ctx;
 
@@ -278,10 +282,7 @@ public class LuaClassProxy {
             String name = method.getName();
             Class<?> ret = method.getReturnType();
             LuaValue fn = handler.isfunction() ? handler : handler.get(name);
-            // handler 表没这个方法：回落原实现（代理是全量的，未列入者必须表现为未被代理）。
-            //   必须直连 ProxyBuilder.callSuper 走生成的 super$name$ret：本类的 callSuper
-            //   在 proxyNames 不含该名时回落 method.invoke(代理实例) ⇒ 重新进 invoke 无限递归。
-            //   抽象方法无 super 可调，退回零值
+            // handler 缺失时经代理的父类桥调用原方法，抽象方法返回零值。
             if (fn.isnil()) {
                 if (Modifier.isAbstract(method.getModifiers())) return zeroValueFor(ret);
                 try {
@@ -294,7 +295,7 @@ public class LuaClassProxy {
             //   按 super-first 书写，不发 super 表会让 Lua 形参整体错位一格。
             //   经 super 表调用抽象方法会 AbstractMethodError，与 Java 语义一致。
             Object[] callArgs = new Object[(args != null ? args.length : 0) + 1];
-            callArgs[0] = superTable(target, method.getDeclaringClass());
+            callArgs[0] = superTable(target);
             if (args != null) System.arraycopy(args, 0, callArgs, 1, args.length);
             try {
                 if (ret == void.class) {
@@ -332,25 +333,39 @@ public class LuaClassProxy {
             }
         }
 
-        private LuaValue superTable(Object target, Class<?> sc) {
-            int k = System.identityHashCode(target);
-            LuaValue v = superTableCache.get(k);
-            if (v != null) return v;
-            v = buildSuper(target, sc);
-            superTableCache.put(k, v);
-            return v;
+        private synchronized LuaValue superTable(Object target) {
+            LuaValue cached = superTableCache.get(target);
+            if (cached != null) return cached;
+            Class<?> base = target.getClass();
+            if (isProxy(base)) base = base.getSuperclass();
+            LuaValue table = buildSuper(target, base);
+            superTableCache.put(target, table);
+            return table;
+        }
+
+        private static void addSuperMethods(Map<String, List<Method>> groups, Method[] methods) {
+            for (Method method : methods) {
+                int modifiers = method.getModifiers();
+                if (Modifier.isStatic(modifiers) || Modifier.isPrivate(modifiers) || method.isBridge())
+                    continue;
+                List<Method> overloads = groups.computeIfAbsent(method.getName(), ignored -> new ArrayList<>());
+                boolean overridden = false;
+                for (Method existing : overloads) {
+                    if (Arrays.equals(existing.getParameterTypes(), method.getParameterTypes())) {
+                        overridden = true;
+                        break;
+                    }
+                }
+                if (!overridden) overloads.add(method);
+            }
         }
 
         private LuaValue buildSuper(Object target, Class<?> sc) {
             Map<String, List<Method>> methodsByName = new HashMap<>();
-            for (Method method : sc.getDeclaredMethods()) {
-                if (Modifier.isStatic(method.getModifiers()) || Modifier.isPrivate(method.getModifiers()))
-                    continue;
-                List<Method> list = methodsByName.get(method.getName());
-                if (list == null) { list = new ArrayList<>(); methodsByName.put(method.getName(), list); }
-                list.add(method);
+            for (Class<?> parent = sc; parent != null; parent = parent.getSuperclass()) {
+                addSuperMethods(methodsByName, parent.getDeclaredMethods());
             }
-
+            addSuperMethods(methodsByName, sc.getMethods());
             LuaValue t = new LuaTable();
             LuaValue mt = new LuaTable();
             mt.set("__index", new Index(target, methodsByName, proxyNames));
@@ -393,12 +408,12 @@ public class LuaClassProxy {
         @Override
         public Varargs call(Varargs a) {
             int n = a.narg();
-            if (n < 1) throw LuaErrors.errorObject("super() needs method name");
-            List<Method> candidates = methodsByName.get(a.arg1().toJavaString());
+            if (n < 2) throw LuaErrors.errorObject("super() needs method name");
+            List<Method> candidates = methodsByName.get(a.checkJavaString(2));
             if (candidates == null) throw LuaErrors.errorObject("no super method");
-            Method method = match(candidates, n - 1, a, 2);
+            Method method = match(candidates, n - 2, a, 3);
             if (method == null) throw LuaErrors.errorObject("no overload");
-            return LuaClassProxy.invoke(target, method, proxyNames, a, 2, n - 1);
+            return LuaClassProxy.invoke(target, method, proxyNames, a, 3, n - 2);
         }
     }
 

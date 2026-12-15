@@ -92,8 +92,10 @@ tasks.register('checkVMExecuteMethodSize') {
     group = 'verification'
     description = '校验 LuaVM.execute 的 code_length 不超 C2 HugeMethodLimit(8000 字节)。'
     dependsOn compileJava
+    def classFile = layout.buildDirectory.file('classes/java/main/org/luajvm/vm/LuaVM.class').get().asFile
+    def report = layout.buildDirectory.file('vm-execute-method-size.txt').get().asFile
+    def topN = (project.findProperty('methodSizeTop') ?: 10) as int
     doLast {
-        def classFile = file("$buildDir/classes/java/main/org/luajvm/vm/LuaVM.class")
         // 前置自检：class 缺失须失败退出，否则门禁零输出零断言即通过
         if (!classFile.isFile()) {
             throw new GradleException(
@@ -120,8 +122,6 @@ tasks.register('checkVMExecuteMethodSize') {
 
         // 同类其余方法作余量参照：改动 execute 常伴随把冷逻辑拆出去，需要看拆到哪里了
         def sorted = methods.findAll { it.len > 0 }.sort { -it.len }
-        def topN = (project.findProperty('methodSizeTop') ?: 10) as int
-        def report = file("$buildDir/vm-execute-method-size.txt")
         report.text = ("# checkVMExecuteMethodSize ${new Date()}\n" +
                 "# 阈值 ${methodCodeLength} 字节；来源 ${classFile}\n" +
                 "# LuaVM 共 ${sorted.size()} 个带 Code 方法\n" +
@@ -148,7 +148,7 @@ test {
 }
 
 jacoco {
-    toolVersion = '0.8.12'
+    toolVersion = '0.8.16'
 }
 
 jacocoTestReport {
@@ -207,7 +207,7 @@ def officialTestDirectory = file('src/test/resources/official_tests')
 def luajvmTestDirectory = file('src/test/resources/luajvm_tests')
 def lua55DebugExecutable = rootProject.file('build/lua55-debug/lua55-debug-5.5.1.exe')
 
-def configureClassDirectoryTest = { JavaExec task, String mainClassName ->
+def configureClassDirectoryTest = { JavaExec task, String mainClassName, boolean inheritCont = true ->
     task.dependsOn 'classes', 'testClasses'
     task.classpath = testExecutionClasspath
     task.mainClass.set(mainClassName)
@@ -226,23 +226,27 @@ def configureClassDirectoryTest = { JavaExec task, String mainClassName ->
     )
     // Continuation 模式（-Pcont=true）需要 JDK 内部包导出，否则 ContSupport 静态块
     //   的冒烟会失败并静默回落线程模式 —— 那样测的就不是 cont 路径了。
-    if (task.project.hasProperty('cont')) {
-        task.jvmArgs('--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED')
+    if (inheritCont && task.project.hasProperty('cont')) {
+        task.jvmArgs('--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED',
+                "-Dluajvm.cont=${task.project.property('cont')}")
     }
     // java-only 开关透传：Gradle 命令行的 -D 落在 daemon 上，不会到 fork 出的测试 JVM，
     //   必须用 -P 转成 fork JVM 的 -D。
-    ['dblhash', 'internstats', 'iforstats', 'vthread', 'corostack', 'kcacherecycle', 'flatloop', 'ifor', 'countcompile', 'luac', 'cont', 'shadowflat', 'luajava', 'countcfn', 'strjcache', 'bindfastcall', 'bindloadercache', 'bindinnerlazy'].each { name ->
+    if (task.project.hasProperty('seekbits')) {
+        task.systemProperty('luajvm.seekbits', task.project.property('seekbits'))
+    }
+    ['dblhash', 'internstats', 'iforstats', 'vthread', 'corostack', 'kcacherecycle', 'flatloop', 'ifor', 'countcompile', 'luac', 'shadowflat', 'luajava', 'countcfn', 'strjcache', 'bindfastcall', 'bindoverloadcache', 'bindloadercache', 'bindinnerlazy'].each { name ->
         if (task.project.hasProperty(name)) {
             task.jvmArgs("-Dluajvm.${name}=${task.project.property(name)}")
         }
     }
-    // java-only: -Pjfr=<stem> 给 fork JVM 开 1ms JFR（仅定位，不得据此宣布提速）
-    if (task.project.hasProperty('jfr')) {
-        def dir = file("${rootProject.buildDir}/benchmarks")
-        dir.mkdirs()
-        def stem = task.project.property('jfr')
+    // java-only: -Pjfr=<stem> 指定采样文件名，officialJfr 默认写入 official.jfr。
+    def stem = task.project.findProperty('jfr') ?: (task.name == 'officialJfr' ? 'official' : null)
+    if (stem) {
+        def dir = rootProject.layout.buildDirectory.dir('benchmarks').get().asFile
+        task.doFirst { dir.mkdirs() }
         task.jvmArgs(
-                "-XX:StartFlightRecording=settings=${dir}/profile1ms.jfc,filename=${dir}/${stem}.jfr,dumponexit=true",
+                "-XX:StartFlightRecording=settings=profile,jdk.ExecutionSample#period=1ms,filename=${dir}/${stem}.jfr,dumponexit=true",
                 '-XX:FlightRecorderOptions=stackdepth=128'
         )
     }
@@ -262,12 +266,6 @@ tasks.register('officialJfr', JavaExec) {
     group = 'verification'
     description = '带 JFR 采样执行官方聚合（仅定位热点用）。产物 build/benchmarks/official.jfr'
     configureClassDirectoryTest(delegate, 'org.luajvm.test.LuaOfficalTestRunner')
-    doFirst { file("${rootProject.buildDir}/benchmarks").mkdirs() }
-    // 默认 profile 的 10ms 采样在本套件只得 ~239 样本，不足以定位；用 1ms 自定义配置
-    jvmArgs(
-            "-XX:StartFlightRecording=settings=${rootProject.buildDir}/benchmarks/profile1ms.jfc,filename=${rootProject.buildDir}/benchmarks/official.jfr,dumponexit=true",
-            '-XX:FlightRecorderOptions=stackdepth=128'
-    )
 }
 
 // java-only: 性能 A/B —— 用 -Pdblhash=false 切回线性探测基线（同一份 class 输出）。
@@ -426,28 +424,6 @@ tasks.register('longLivedGlobalsTests', JavaExec) {
     description = '验证长驻 Globals 内部的 GC 登记表（allProtos/allTables/allClosures）会回落。'
     configureClassDirectoryTest(delegate, 'org.luajvm.test.LongLivedGlobalsTest')
 }
-// java-only: 把 Continuation 相关的 JVM flag 从任务里剔除。
-//   两个「期望 SUPPORTED=false」的门禁必须不受全局 -Pcont=true 影响 ——
-//   否则 configureClassDirectoryTest 的透传会给它们也加上 flag/导出，
-//   令 SUPPORTED 变 true 而与期望冲突（门禁自相矛盾，非回归）。
-def stripContFlags = { JavaExec task ->
-    task.doFirst {
-        def out = []
-        def args = task.jvmArgs
-        for (int i = 0; i < args.size(); i++) {
-            def a = args[i]
-            if (a == '--add-exports' && i + 1 < args.size()
-                    && args[i + 1] == 'java.base/jdk.internal.vm=ALL-UNNAMED') {
-                i++          // 连带跳过它的值
-                continue
-            }
-            if (a == '-Dluajvm.cont=true') continue
-            out << a
-        }
-        task.jvmArgs = out
-    }
-}
-
 
 // java-only: GC 回收 yielded 协程时必须终止其执行线程。
 //   曾泄漏：closeFromCollector 只清 Lua 状态，未让 lua_yieldk 跳出 `while (status ==
@@ -456,26 +432,18 @@ def stripContFlags = { JavaExec task ->
 tasks.register('coroThreadLeakTests', JavaExec) {
     group = 'verification'
     description = '验证 GC 回收 yielded 协程时其执行线程会终止（虚拟线程模式）。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.CoroThreadLeakTest')
-    // 必须钉死线程模式：本门禁在 cont 模式下会自行 SKIP（该模式结构上不建线程），
-    //   而 configureClassDirectoryTest 会把全局 -Pcont=true 透传成 -Dluajvm.cont=true
-    //   ⇒ 不设防则 `gradlew ... -Pcont=true` 下本门禁静默 SKIP 报 PASS，
-    //   真实的协程线程泄漏被完全遮蔽（实测缺陷态下仍 EXIT=0）。
-    //   cont 路径由 contSupportOnTests 单独覆盖。
-    stripContFlags(delegate)
+    // java-only: 泄漏探针需要线程模式。
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.CoroThreadLeakTest', false)
 }
 
 // 平台线程模式复测（Android 的真实配置：ART/Dalvik 无虚拟线程，回退 new Thread）。
 tasks.register('coroThreadLeakPlatformTests', JavaExec) {
     group = 'verification'
     description = '同上，但注入平台线程 SPI（对齐 Android 配置）。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.CoroThreadLeakTest')
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.CoroThreadLeakTest', false)
     // 平台线程经 ServiceLoader 注入：classpath 追加只含 META-INF/services 注册的
     //   资源目录，PlatformCoroutineThreads 覆盖默认虚拟线程
     classpath += files('src/test/platform-spi')
-    // 同 coroThreadLeakTests：不受全局 -Pcont 影响。本任务判别力最强
-    //   （唯一直接按线程名计数真实 OS 线程），被 SKIP 遮蔽的代价最大。
-    stripContFlags(delegate)
 }
 
 // java-only: ThreadLocal 对象池归还时必须清对源数据的引用。
@@ -648,41 +616,34 @@ check.dependsOn 'runCoreTests'
 tasks.register('contSupportOffTests', JavaExec) {
     group = 'verification'
     description = '无 -Dluajvm.cont：SUPPORTED 须为 false（默认部署走原线程实现）。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest')
-    jvmArgs('-Dluajvm.contExpect=false')
-    stripContFlags(delegate)   // 不受全局 -Pcont 影响：本态就是「没开就必须 false」
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest', false)
+    args 'off'
 }
 
 tasks.register('contSupportNoExportTests', JavaExec) {
     group = 'verification'
     description = '有 -Dluajvm.cont 但无 --add-exports：SUPPORTED 须为 false（等价 Android/ART）。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest')
-    jvmArgs('-Dluajvm.cont=true', '-Dluajvm.contExpect=false')
-    // 本任务的全部意义就是「缺 --add-exports 时必须回落」，等价于 Android/ART 场景。
-    //   configureClassDirectoryTest 在 -Pcont=true 时会给所有任务加 --add-exports，
-    //   那会让本任务拿到导出、SUPPORTED 变 true 而与期望冲突（实测踩过：跑
-    //   runCoreTests -Pcont=true 时本任务 FAILED，但那是门禁自相矛盾、不是回归）。
-    //   故在此显式剔除该 flag，使本任务不受全局开关影响。
-    stripContFlags(delegate)   // 只剔 --add-exports；-Dluajvm.cont 由上面显式给
-    doFirst { jvmArgs = jvmArgs + '-Dluajvm.cont=true' }
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest', false)
+    args 'no-export'
+    jvmArgs('-Dluajvm.cont=true')
 }
 
 tasks.register('contSupportOnTests', JavaExec) {
     group = 'verification'
-    description = 'flag 与 --add-exports 齐备：SUPPORTED 须为 true，并验 yield 序列与不占线程。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest')
-    jvmArgs('-Dluajvm.cont=true', '-Dluajvm.contExpect=true',
-            '--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED')
+    description = 'flag 与 --add-exports 齐备：SUPPORTED 须为 true。'
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContSupportTest', false)
+    args 'on'
+    jvmArgs('-Dluajvm.cont=true', '--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED')
 }
 
-// java-only: Continuation 模式下的协程语义（contSupportOnTests 只验 SUPPORTED 与 yield 序列）。
+// java-only: Continuation 模式下的协程语义。
 //   五项：yield/resume、嵌套协程、错误传播、挂起态可被 GC 回收、状态机转移。
 //   用例在模式未启用时打印 SKIP 并返回 0，故本任务捕获输出、见 SKIP 即失败——
 //   否则 jvmArgs 漏配会让门禁一行不跑还全绿。
 tasks.register('contModeTests', JavaExec) {
     group = 'verification'
     description = 'Continuation 模式协程语义：yield/resume、嵌套、错误传播、GC、状态转移。'
-    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContinuationModeTest')
+    configureClassDirectoryTest(delegate, 'org.luajvm.test.ContinuationModeTest', false)
     jvmArgs('-Dluajvm.cont=true',
             '--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED')
     def captured = new ByteArrayOutputStream()

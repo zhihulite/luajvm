@@ -23,6 +23,8 @@ import java.util.concurrent.locks.ReentrantLock;
 
 public class Globals extends LuaTable {
     private final ReentrantLock executionLock = new ReentrantLock();
+    // java-only: 与宿主调用共用 executionLock，排队中的调用在取得锁后检查。
+    private boolean closed;
     /** C：lstate.h : global_State。 */
     final GCState gc = new GCState();
 
@@ -284,6 +286,18 @@ public class Globals extends LuaTable {
      * 幂等。关闭后不得再执行 Lua。
      */
     public void close() {
+        executionLock.lock();
+        try {
+            if (closed) return;
+            closeThreads();
+            LuaStates.unregister(this);
+            closed = true;
+        } finally {
+            executionLock.unlock();
+        }
+    }
+
+    private void closeThreads() {
         // java diff（有意分叉）：C 的 lua_close 走 close_state -> luaC_freeallobjects ->
         //   callallpendingfinalizers（关 upvalue、跑完所有待终结对象的 __gc）。
         //   Java 的 close() 只终止挂起协程 + 注销登记表：其余对象由 JVM GC 回收，
@@ -295,7 +309,6 @@ public class Globals extends LuaTable {
             t.closeFromCollector();
         }
         gc.allThreads.removeIf(t -> t != null && !t.isMainThread() && t.l_G == null);
-        LuaStates.unregister(this);
     }
 
     /**
@@ -316,6 +329,7 @@ public class Globals extends LuaTable {
     private <T> T withExecutionLock(Callable<T> action) {
         executionLock.lock();
         try {
+            if (closed) throw LuaErrors.errorObject("Globals is closed");
             return callUnchecked(action);
         } finally {
             executionLock.unlock();

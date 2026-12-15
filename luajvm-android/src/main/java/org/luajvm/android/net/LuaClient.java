@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
-import java.util.Objects;
 
 /**
  * Lua TCP 客户端
@@ -18,10 +17,9 @@ import java.util.Objects;
  */
 @SuppressWarnings("unused")
 public class LuaClient implements LuaGcable {
-    private OnReadLineListener mOnReadLineListener;
+    private volatile OnReadLineListener mOnReadLineListener;
     // volatile：start/stop/gc 可能来自 Lua 线程或宿主销毁线程，读循环在自己的线程上读这些字段
     private volatile Socket mSocket;
-    private volatile BufferedReader mReader;
     private volatile BufferedWriter mWriter;
     private volatile boolean mGc;
     // 读循环的结束原因：isConnected() 在对端 reset 后仍为 true，Lua 只能靠它发现链路已死
@@ -37,35 +35,42 @@ public class LuaClient implements LuaGcable {
     }
 
     public boolean start(String host, int port) {
-        // 复用 isConnected()：Socket.isConnected() 只表示「曾经连上过」，close() 不会清它，
-        // 单看它会让 stop() 之后的重连永远被拒。
-        if (isConnected())
-            return false;
-
+        if (mGc || isConnected()) return false;
         Socket socket = null;
         try {
             socket = new Socket(host, port);
-            mSocket = socket;
-            mLastError = null;
-            mReader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            mWriter = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream()));
-            new Thread(this::readLoop, "LuaClient-read").start();
+            Socket connected = socket;
+            BufferedReader reader = new BufferedReader(new InputStreamReader(connected.getInputStream()));
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(connected.getOutputStream()));
+            synchronized (this) {
+                if (mGc || isConnected()) {
+                    closeQuietly(connected);
+                    return false;
+                }
+                mLastError = null;
+                mWriter = writer;
+                mSocket = connected;
+                new Thread(() -> readLoop(connected, reader), "LuaClient-read").start();
+            }
             return true;
         } catch (IOException e) {
-            // 回滚：socket 已连上但取流失败时既要关掉（否则漏 fd），也要摘掉字段（否则对象永久不可重连）
             closeQuietly(socket);
-            mSocket = null;
             LuaConfig.logError("LuaClient", e);
             return false;
         }
     }
 
     public boolean stop() {
-        final Socket socket = mSocket;
-        if (socket == null)
-            return false;
+        final Socket socket;
+        final BufferedWriter writer;
+        synchronized (this) {
+            socket = mSocket;
+            if (socket == null) return false;
+            writer = mWriter;
+            mWriter = null;
+            mSocket = null;
+        }
         // 先 flush：BufferedWriter 里未 flush 的内容会随 socket.close() 一起丢
-        final BufferedWriter writer = mWriter;
         if (writer != null) {
             try {
                 writer.flush();
@@ -96,8 +101,8 @@ public class LuaClient implements LuaGcable {
 
     @Override
     public void gc() {
-        stop();
         mGc = true;
+        stop();
     }
 
     @Override
@@ -156,27 +161,29 @@ public class LuaClient implements LuaGcable {
     /**
      * 读循环：跑在 LuaClient-read 线程上，逐行 readLine 并回调 Lua。
      */
-    private void readLoop() {
-        // 读进局部量：重连时 start() 会换掉字段，本线程只能读自己那一份
-        final BufferedReader reader = mReader;
-        final Socket socket = mSocket;
-        if (reader == null) return;
+    private void readLoop(Socket socket, BufferedReader reader) {
+        String reason = "closed by peer";
         try {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (mSocket != socket || mGc) return;
                 final OnReadLineListener listener = mOnReadLineListener;
                 if (listener != null)
                     listener.onReadLine(line);
             }
-            // 对端正常关闭：readLine 返回 null，isConnected() 仍为 true，记下来供 getLastError 查
-            mLastError = "closed by peer";
         } catch (Exception e) {
-            // stop()/gc() 主动断开是正常路径，静默退出；真实故障才进日志。
-            //   异常文本不回调 onReadLine —— Lua 侧会把它当普通数据行消费。
-            //   判的是本循环自己那个 socket：读字段会在重连换掉字段后把真故障误判成正常停止
-            if (mGc || socket == null || socket.isClosed()) return;
-            mLastError = Objects.requireNonNullElse(e.getMessage(), e.toString());
+            if (mGc || mSocket != socket) return;
+            reason = e.getMessage() != null ? e.getMessage() : e.toString();
             LuaConfig.logError("LuaClient", e);
+        } finally {
+            synchronized (this) {
+                if (mSocket == socket) {
+                    mLastError = reason;
+                    mWriter = null;
+                    mSocket = null;
+                }
+            }
+            closeQuietly(socket);
         }
     }
 

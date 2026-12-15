@@ -1,5 +1,6 @@
 package org.luajvm.android.util;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -41,7 +42,7 @@ public class CrashHandler implements UncaughtExceptionHandler {
     private static final CrashHandler sInstance = new CrashHandler();
     private final Map<String, String> mDeviceInfo = new LinkedHashMap<>();
     private UncaughtExceptionHandler mDefaultHandler;
-    private Context mContext;
+    private Application mContext;
 
     private CrashHandler() {
     }
@@ -55,9 +56,13 @@ public class CrashHandler implements UncaughtExceptionHandler {
      *
      * @param context 上下文
      */
-    public void init(Context context) {
-        mContext = context.getApplicationContext();
-        mDefaultHandler = Thread.getDefaultUncaughtExceptionHandler();
+    public synchronized void init(Context context) {
+        UncaughtExceptionHandler current = Thread.getDefaultUncaughtExceptionHandler();
+        if (current == this) return;
+        Context app = context instanceof Application ? context : context.getApplicationContext();
+        if (!(app instanceof Application application)) return;
+        mContext = application;
+        mDefaultHandler = current;
         Thread.setDefaultUncaughtExceptionHandler(this);
     }
 

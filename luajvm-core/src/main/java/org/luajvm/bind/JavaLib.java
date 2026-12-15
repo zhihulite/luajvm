@@ -19,7 +19,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -84,7 +84,7 @@ public class JavaLib extends LuaFunction {
         INSTANCEOF("instanceof") {
             @Override
             Varargs invoke(JavaLib lib, Varargs args) {
-                Class cls = args.arg(2).touserdata(Class.class);
+                Class<?> cls = (Class<?>) args.checkvalue(2).checkuserdata(Class.class);
                 return LuaValue.valueOf(cls.isInstance(args.checkuserdata()));
             }
         },
@@ -103,7 +103,7 @@ public class JavaLib extends LuaFunction {
                 //   （udatamem -> null），帮助 GC 回收。
                 //   调用方需确保 clear 后不再使用该 userdata。
                 LuaValue v = args.arg(1);
-                if (v instanceof LuaUserdata lu) lu.udatamem = null;
+                if (v instanceof LuaUserdata lu && !(v instanceof JavaClass)) lu.udatamem = null;
                 return LuaValue.NIL;
             }
         },
@@ -114,8 +114,7 @@ public class JavaLib extends LuaFunction {
                 //   返回数组经 Coercion.toLua 包成 JavaCollection（userdata，Lua 式索引/长度），
                 //   含 byte[]——保持 Java 引用语义，可当 InputStream.read 的输出缓冲。
                 Class<?> component = (Class<?>) args.arg(1).checkuserdata(Class.class);
-                int size = args.checkint(2);
-                if (size < 0) LuaErrors.error("negative array size");
+                int size = JavaCollection.arrayLength(args.checklong(2));
                 return Coercion.toLua(Array.newInstance(component, size));
             }
         };
@@ -136,6 +135,16 @@ public class JavaLib extends LuaFunction {
     //   场景）；static 会被最后一个 setLuaContext 的 Activity 覆盖，串到其他 Activity。
     private LuaJavaContext mLuaContext;
     public ArrayList<ClassLoader> classLoaders = new ArrayList<>();
+
+    final LuaTable objectMetatable = JavaObject.newMetatable(false);
+    final LuaTable containerMetatable = JavaObject.newMetatable(true);
+    final LuaTable collectionMetatable = JavaCollection.newCollectionMetatable();
+    private final LuaValue[] metatables = {objectMetatable, containerMetatable, collectionMetatable};
+
+    @Override
+    public LuaValue[] gcRefs() {
+        return metatables;
+    }
 
     public JavaLib() {
     }
@@ -218,24 +227,34 @@ public class JavaLib extends LuaFunction {
     }
 
     public static LuaValue asTable(Object obj, boolean deep) {
-        // 单一实现：deep 递归展开嵌套容器，shallow 经 Coercion.toLua（JavaObject 包装）
-        LuaTable tab = new LuaTable();
-        if (obj.getClass().isArray()) {
-            int n = Array.getLength(obj);
-            for (int i = 0; i < n; i++)
-                tab.set(i + 1, asTable(Array.get(obj, i), deep));
-        } else if (obj instanceof Collection list) {
-            int i = 1;
-            for (Object v : list) tab.set(i++, asTable(v, deep));
-        } else if (obj instanceof Map map) {
-            for (Object o : map.entrySet()) {
-                Map.Entry entry = (Map.Entry) o;
-                tab.set(Coercion.toLua(entry.getKey()), asTable(entry.getValue(), deep));
-            }
-        } else {
+        return convertContainer(obj, deep ? new IdentityHashMap<>() : null);
+    }
+
+    private static LuaValue convertContainer(Object obj, IdentityHashMap<Object, LuaTable> seen) {
+        if (obj == null) return LuaValue.NIL;
+        if (!obj.getClass().isArray() && !(obj instanceof Collection<?>) && !(obj instanceof Map<?, ?>))
             return Coercion.toLua(obj);
+        if (seen != null && seen.containsKey(obj)) return seen.get(obj);
+        LuaTable result = new LuaTable();
+        if (seen != null) seen.put(obj, result);
+        if (obj instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                LuaValue key = JavaCollection.mapKey(LuaTable.runningGlobalsForGC(), entry.getKey());
+                if (key.isnil()) throw LuaErrors.errorObject("cannot represent null map key in Lua");
+                result.set(key, convertElement(entry.getValue(), seen));
+            }
+        } else if (obj instanceof Collection<?> items) {
+            int i = 1;
+            for (Object value : items) result.set(i++, convertElement(value, seen));
+        } else {
+            int length = Array.getLength(obj);
+            for (int i = 0; i < length; i++) result.set(i + 1, convertElement(Array.get(obj, i), seen));
         }
-        return tab;
+        return result;
+    }
+
+    private static LuaValue convertElement(Object obj, IdentityHashMap<Object, LuaTable> seen) {
+        return seen == null ? Coercion.toLua(obj) : convertContainer(obj, seen);
     }
 
     @Override
@@ -244,8 +263,9 @@ public class JavaLib extends LuaFunction {
         try {
             LuaValue env = args.arg(2);
             Globals globals = env.checkglobals();
+            bindGlobals(globals);
+            for (LuaValue table : metatables) LuaTable.bindValue(globals, table);
             globals.luajavaLib = this;
-            this.ownerGlobals = globals;   // java-only: 记录归属，dispatch 用于按状态缓存 JavaClass
             LuaTable t = new LuaTable();
             // 直接设置库函数
             for (LibOp op : LibOp.values()) {
@@ -319,28 +339,30 @@ public class JavaLib extends LuaFunction {
      * 故对 LuaValue 结果解包返回。
      */
     private Varargs constructByClass(Class<?> clazz, Varargs ctorArgs) {
-        LuaValue result = LuaCall.callLua(
-                JavaClass.forClass(ownerGlobals, clazz).getConstructor(), ctorArgs).arg1();
+        LuaValue constructor = JavaClass.forClass(ownerGlobals, clazz).getConstructor();
+        if (constructor == null) throw LuaErrors.errorObject("no public constructor for " + clazz.getName());
+        LuaValue result = LuaCall.callLua(constructor, ctorArgs).arg1();
         return result instanceof JavaObject jo && jo.udatamem instanceof LuaValue lv ? lv : result;
     }
 
     protected Class<?> classForName(String name) throws ClassNotFoundException {
-        return Class.forName(name);
+        try {
+            return Class.forName(name);
+        } catch (ClassNotFoundException missing) {
+            for (ClassLoader loader : classLoaders) {
+                try {
+                    return Class.forName(name, true, loader);
+                } catch (ClassNotFoundException ignored) {
+                    // java-only: 按宿主登记顺序继续查找。
+                }
+            }
+            throw missing;
+        }
     }
 
-    /** java-only: 按状态解析类名  -  JavaClass 缓存归属 {@code g}，不可跨 Globals 复用。 */
     public LuaValue bindClassForName(Globals g, String name) throws ClassNotFoundException {
-        try {
-            return JavaClass.forName(g, name);
-        } catch (Exception ignored) {
-        }
-        for (ClassLoader loader : classLoaders) {
-            try {
-                return JavaClass.forName(g, name, loader);
-            } catch (Exception ignored) {
-            }
-        }
-        throw new ClassNotFoundException(name);
+        if (classLoaders.isEmpty()) return JavaClass.forName(g, name);
+        return JavaClass.forClass(g, classForName(name));
     }
 
     // JavaLibFunc
@@ -387,7 +409,8 @@ public class JavaLib extends LuaFunction {
             if (ret != null) return ret;
             String fullName = name + "." + key;
             try {
-                ret = JavaClass.forClass(owner, Class.forName(fullName));
+                JavaLib lib = forGlobals(owner);
+                ret = lib == null ? JavaClass.forName(owner, fullName) : lib.bindClassForName(owner, fullName);
             } catch (Exception e) {
                 ret = new Package(owner, fullName);
             }

@@ -6,6 +6,7 @@ import org.luajvm.vm.LuaCall;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Iterator;
 import java.util.Objects;
 
@@ -22,6 +23,8 @@ public class LuaUserdata extends LuaValue {
     public Object udatamem;
     // C：lstate.h : GCObject 所属 global_State。
     Globals ownerGlobals;
+    // java-only: 平台绑定的扩展属性独立于 debug.getuservalue 的用户槽。
+    protected Map<LuaValue, LuaValue> extraValues;
     // Udata.metatable
     public LuaValue metatable;
     // java-only: finalizer注册标记
@@ -61,18 +64,35 @@ public class LuaUserdata extends LuaValue {
      * 写入仍只经 {@link #bindGlobals}，保持单次绑定语义。
      */
     public final Globals owner() {
-        return ownerGlobals;
+        return ownerGlobals != null ? ownerGlobals : unboundOwner();
+    }
+
+    // java-only: 宿主临时包装可从声明类取得归属，进入 Lua 对象图时再登记 GC。
+    protected Globals unboundOwner() {
+        return null;
+    }
+
+    // java-only: Java 容器可指定首个下标之前的控制值。
+    public LuaValue ipairsInitial() {
+        return ZERO;
     }
 
     final void bindGlobals(Globals globals) {
         if (globals == null || ownerGlobals == globals) return;
-        if (ownerGlobals != null) throw LuaErrors.errorObject("userdata belongs to another Globals");
+        Globals owner = owner();
+        if (owner != null && owner != globals) throw LuaErrors.errorObject("userdata belongs to another Globals");
         ownerGlobals = globals;
         // 分配限额检查在构造处完成（LuaUserdata 构造调 LuaGC.checkMemory），对齐 C。
         gcColor = LuaGC.isWhite(globals);
         globals.gc.allUserdata.add(this);
         LuaGC.commitRealloc(globals, 0, storageBytes);
         if (metatable instanceof LuaTable table) table.bindGlobals(globals);
+        if (extraValues != null) {
+            for (var entry : extraValues.entrySet()) {
+                LuaTable.bindValue(globals, entry.getKey());
+                LuaTable.bindValue(globals, entry.getValue());
+            }
+        }
     }
 
     // lobject.h: sizeudata  -  user-value 数组 + payload 区域字节数
@@ -234,9 +254,10 @@ public class LuaUserdata extends LuaValue {
 
     @Override
     public LuaValue setmetatable(LuaValue mt) {
+        if (ownerGlobals == null) bindGlobals(unboundOwner());
         if (ownerGlobals != null && mt instanceof LuaTable table) table.bindGlobals(ownerGlobals);
         // lgc.c/lapi.c: luaC_objbarrier  -  userdata 黑、mt 白时标记 mt
-        if (LuaGC.isblack(gcColor) && mt != null && mt.iscollectable() && LuaGC.iswhite(mt.gcColor)) {
+        if (ownerGlobals != null && LuaGC.isblack(gcColor) && mt != null && mt.iscollectable() && LuaGC.iswhite(mt.gcColor)) {
             LuaGC.barrier(ownerGlobals, mt);
         }
         // lgc.c: luaC_barrier_  -  old userdata referencing new metatable -> metatable becomes OLD0
@@ -273,16 +294,11 @@ public class LuaUserdata extends LuaValue {
 
     public boolean setuservalue(int n, LuaValue v) {
         if (n < 1 || n > uv.length) return false;
-        // lgc.c: luaC_barrierback  -  black userdata referencing white collectable -> link in grayagain
-        if (LuaGC.isblack(gcColor) && v.iscollectable() && LuaGC.iswhite(v.gcColor)) {
-            gcColor = 2;  // GRAY
-            ownerGlobals.gc.grayagain.push(this);
-        }
-        // lgc.c: luaC_barrierback  -  old userdata referencing new value -> touched1, link in grayagain
-        if (gcAge >= LuaValue.G_OLD && v.iscollectable() && v.gcAge == LuaValue.G_NEW) {
-            gcAge = LuaValue.G_TOUCHED1;
-            gcColor = 2;  // GRAY
-            ownerGlobals.gc.grayagain.push(this);
+        if (ownerGlobals == null) bindGlobals(unboundOwner());
+        // lgc.c: luaC_barrierback
+        if (ownerGlobals != null) {
+            LuaTable.bindValue(ownerGlobals, v);
+            LuaGC.barrierback(ownerGlobals, this, v);
         }
         uv[n - 1] = v;
         return true;

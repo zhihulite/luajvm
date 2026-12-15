@@ -19,6 +19,7 @@ import java.util.concurrent.ScheduledFuture;
 
 public class task extends LuaFunction implements LuaGcable {
     private final LuaContext mContext;
+    private volatile boolean closed;
     /**
      * task 在 registerBaseModules 里只注册一个实例，Lua 每调一次就提交一个任务；
      * 只存最后一个 Future 会让 gc() 漏掉更早的任务，其 lambda 捕获的 mContext
@@ -33,6 +34,7 @@ public class task extends LuaFunction implements LuaGcable {
 
     @Override
     public Varargs call(Varargs args) {
+        if (closed) return LuaValue.NIL;
         LuaValue func = args.arg1();
         int n = args.narg();
         LuaValue callback = n > 1 ? args.arg(n) : LuaValue.NIL;
@@ -41,7 +43,7 @@ public class task extends LuaFunction implements LuaGcable {
         int argCount = n - (callback.isfunction() ? 2 : 1);
         LuaValue[] as = new LuaValue[Math.max(argCount, 0)];
         for (int i = 0; i < as.length; i++) {
-            as[i] = args.arg(i + (func.isnumber() ? 2 : 1));
+            as[i] = args.arg(i + 2);
         }
         // 每次提交先清掉已结束的任务：否则这个集合只增不减，长命 Activity 上
         //   反复调 task() 会把完成的 Future 一直攒着，成为新的泄漏。
@@ -58,10 +60,12 @@ public class task extends LuaFunction implements LuaGcable {
                     deliverResult(LuaValue.varargsOf(as), callback), delayMs);
         } else {
             future = LuaScheduler.getInstance().runOnIo(() -> {
+                if (closed) return;
                 Varargs result;
                 try {
                     result = LuaCall.invoke(func, Varargs.of(as));
                 } catch (Exception e) {
+                    if (closed) return;
                     mContext.sendError("task", e);
                     result = LuaValue.varargsOf(LuaValue.NIL, LuaValue.valueOf(e.toString()));
                 }
@@ -69,12 +73,14 @@ public class task extends LuaFunction implements LuaGcable {
             });
         }
         mFutures.add(future);
+        if (closed && mFutures.remove(future)) future.cancel(!(future instanceof ScheduledFuture));
         return Coercion.toLua(future);
     }
 
     private void deliverResult(Varargs result, LuaValue callback) {
-        if (!callback.isfunction()) return;
+        if (closed || !callback.isfunction()) return;
         LuaScheduler.getInstance().runOnMain(() -> {
+            if (closed) return;
             try {
                 LuaCall.invoke(callback, result);
             } catch (Exception e) {
@@ -85,6 +91,7 @@ public class task extends LuaFunction implements LuaGcable {
 
     @Override
     public void gc() {
+        closed = true;
         for (Future<?> future : mFutures) {
             // schedule 型任务跑在共享 timer 线程上，cancel(true) 的中断会残留在
             //   线程上祸及后续无关定时任务，只做未触发取消
@@ -96,6 +103,6 @@ public class task extends LuaFunction implements LuaGcable {
 
     @Override
     public boolean isGc() {
-        return false;
+        return closed;
     }
 }

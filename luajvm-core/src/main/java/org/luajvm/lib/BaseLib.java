@@ -19,8 +19,10 @@ import org.luajvm.core.LuaString;
 import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaThread;
 import org.luajvm.core.LuaValue;
+import org.luajvm.core.LuaUserdata;
 import org.luajvm.core.Varargs;
 import org.luajvm.vm.LuaCall;
+import org.luajvm.vm.LuaCompare;
 import org.luajvm.vm.LuaIndex;
 import org.luajvm.vm.LuaVM;
 
@@ -269,7 +271,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
         // 预编译优先：仅当 mode 允许二进制时才尝试（mode==null 或含 'b'）。
         //   mode 含 't' 而不含 'b'（纯文本模式）时必须跳过，否则违反 load 的 mode 契约。
         if (luacPreferred && filename != null && filename.endsWith(".lua")
-                && (mode == null || mode.isEmpty() || mode.indexOf('b') >= 0)) {
+                && (mode == null || mode.indexOf('b') >= 0)) {
             String luacName = filename.substring(0, filename.length() - 4) + LUAC_SUFFIX;
             InputStream lc = openResource(luacName);
             if (lc != null) {
@@ -580,11 +582,17 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     }
 
     // GetMetatableFn
+    // lapi.c: lua_getmetatable
+    static LuaValue metatableOf(Globals globals, LuaValue value) {
+        if (globals == null || value.istable() || value.isuserdata()) return value.getmetatable();
+        return globals.typeMetatable(value.type());
+    }
+
     static class GetMetatableFn extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            LuaValue arg = args.arg1();
-            LuaValue mt = arg.getmetatable();
+            LuaValue arg = args.checkvalue(1);
+            LuaValue mt = metatableOf(ownerGlobals, arg);
             return mt != null ? mt.rawget(LuaValue.METATABLE).optvalue(mt) : LuaValue.NIL;
         }
 
@@ -594,7 +602,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
             if (narg < 1) return -1;
             LuaValue arg = L.stack[func + 1];
             if (arg == null) return -1;
-            LuaValue mt = arg.getmetatable();
+            LuaValue mt = metatableOf(L.l_G, arg);
             L.stack[L.top++] = mt != null ? mt.rawget(LuaValue.METATABLE).optvalue(mt) : LuaValue.NIL;
             return 1;
         }
@@ -604,14 +612,18 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     // lbaselib.c: luaB_ipairs
     static class IPairsFn extends LuaFunction {
         // 每次调用返回同一迭代器函数（单例）：ipairs{} == ipairs{} 要求同一实例
-        static final INextFn SHARED_INEXT = new INextFn();
+        private final INextFn inext = new INextFn();
+
+        private static LuaValue initial(LuaValue state) {
+            return state instanceof LuaUserdata userdata ? userdata.ipairsInitial() : LuaValue.ZERO;
+        }
 
         @Override
         public Varargs call(Varargs args) {
             // lbaselib.c 5.5: luaB_ipairs 只 luaL_checkany —— 表类型检查已移除，
             //   非表 state 的索引错误推迟到迭代器首次调用时发生（与 C 一致）
             if (args.narg() < 1) LuaErrors.argError(1, "value expected");
-            return varargsOf(SHARED_INEXT, args.arg(1), LuaValue.ZERO);
+            return varargsOf(inext, args.arg(1), initial(args.arg(1)));
         }
 
         // java-only: callOnStack  -  lbaselib.c luaB_ipairs  -  返回迭代器、表、初始索引
@@ -620,9 +632,9 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
             if (narg < 1) return -1;
             LuaValue tv = L.stack[func + 1];
             if (tv == null) return -1;
-            L.stack[L.top] = SHARED_INEXT;
+            L.stack[L.top] = inext;
             L.stack[L.top + 1] = tv;
-            L.stack[L.top + 2] = LuaValue.ZERO;
+            L.stack[L.top + 2] = initial(tv);
             L.top += 3;
             return 3;
         }
@@ -632,7 +644,10 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     static final class INextFn extends LuaFunction implements IpairsMark {
         @Override
         public Varargs call(Varargs args) {
-            return args.checktable(1).inext(args.arg(2));
+            LuaValue state = args.checkvalue(1);
+            LuaValue key = LuaInteger.valueOf(args.checklong(2) + 1);
+            LuaValue value = LuaIndex.finishGet(state, key);
+            return value.isnil() ? LuaValue.NIL : varargsOf(key, value);
         }
 
         // java-only: callOnStack  -  lbaselib.c ipairsaux  -  ipairs 迭代器，返回索引和值
@@ -969,7 +984,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     static class RawEqualFn extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            return LuaValue.valueOf(rawEqualNum(args.arg1(), args.arg(2)));
+            return LuaValue.valueOf(rawEqualNum(args.checkvalue(1), args.checkvalue(2)));
         }
 
         // java-only: callOnStack  -  lbaselib.c luaB_rawequal  -  比较两个值是否原始相等
@@ -984,12 +999,10 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
         }
     }
 
-    // lvm.c: luaV_equalobj —— lua_rawequal 走 luaV_equalobj(NULL,..)：int/float 交叉做
-    // 数值比较（1 与 1.0 为真；2^63 与 9.223372036854776E18 也为真——直接 double 比较，
-    // 不经 floatToInt 截断）。per-type raweq 不处理交叉，恒 false。
+    // lvm.c: luaV_equalobj — lua_rawequal 的混合数值比较与 VM 使用同一精度判据。
     private static boolean rawEqualNum(LuaValue a, LuaValue b) {
-        if (a instanceof LuaInteger ai && b instanceof LuaFloat bf) return (double) ai.v == bf.v;
-        if (a instanceof LuaFloat af && b instanceof LuaInteger bi) return af.v == (double) bi.v;
+        if (a instanceof LuaInteger ai && b instanceof LuaFloat bf) return LuaCompare.intEqFloat(ai.v, bf.v);
+        if (a instanceof LuaFloat af && b instanceof LuaInteger bi) return LuaCompare.floatEqInt(af.v, bi.v);
         return a.raweq(b);
     }
 
@@ -1073,10 +1086,12 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
         @Override
         public Varargs call(Varargs args) {
             int n = args.narg() - 1;
-            if (args.arg1().equals(LuaValue.valueOf("#"))) return LuaValue.valueOf(n);
-            int i = args.checkint(1);
+            if (args.arg1() instanceof LuaString s && s.shrlen > 0 && s.contents[0] == '#')
+                return LuaValue.valueOf(n);
+            long i = LuaErrors.checkLong(args, 1);
             if (i == 0 || i < -n) LuaErrors.argError(1, "index out of range");
-            return args.subargs(i < 0 ? n + i + 2 : i + 1);
+            if (i > n) return LuaValue.NONE;
+            return args.subargs((int) (i < 0 ? n + i + 2 : i + 1));
         }
 
         // java-only: callOnStack  -  lbaselib.c luaB_select  -  直接从栈读参数，消除 Varargs 分配。
@@ -1090,7 +1105,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
             LuaValue v1 = L.stack[func + 1];
             if (v1 == null) return -1;
             // lbaselib.c: luaB_select  -  select("#", ...) 返回 "..." 的数量
-            if (v1 instanceof LuaString ls && ls.shrlen == 1 && (ls.contents[0] & 0xFF) == '#') {
+            if (v1 instanceof LuaString ls && ls.shrlen > 0 && ls.contents[0] == '#') {
                 L.stack[L.top++] = LuaInteger.valueOf(narg - 1);
                 return 1;
             }
@@ -1113,7 +1128,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
         @Override
         public Varargs call(Varargs args) {
             LuaValue table = args.arg1();
-            LuaValue metatable = args.arg(2);
+            LuaValue metatable = args.checkvalue(2);
             LuaErrors.argexpected(1, table, table.istable(), "table");
             LuaValue mt0 = args.checktable(1).getmetatable();
             if (mt0 != null && !mt0.rawget(LuaValue.METATABLE).isnil())
@@ -1157,9 +1172,10 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
             if (args.narg() < 2) return e.tonumber();
             LuaValue base = args.arg(2);
             if (base.isnil()) return e.tonumber();
-            int b = args.checkint(2);
+            long b = LuaErrors.checkLong(args, 2);
+            LuaErrors.argexpected(1, e, e instanceof LuaString, "string");
             if (b < 2 || b > 36) LuaErrors.argError(2, "base out of range");
-            LuaNumber n = args.checkstring(1).scannumber(b);
+            LuaNumber n = args.checkstring(1).scannumber((int) b);
             return n != null ? n : LuaValue.NIL;
         }
 

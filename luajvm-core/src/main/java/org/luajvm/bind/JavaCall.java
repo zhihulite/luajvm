@@ -5,7 +5,6 @@ import org.luajvm.core.LuaFunction;
 import org.luajvm.core.Globals;
 import org.luajvm.core.LuaString;
 import org.luajvm.core.LuaTable;
-import org.luajvm.core.LuaUserdata;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
 import org.luajvm.vm.LuaCall;
@@ -28,12 +27,7 @@ public final class JavaCall {
      */
     public static Object call(LuaValue func, Object... args) {
         if (func == null || !func.isfunction()) return null;
-        int n = args != null ? args.length : 0;
-        LuaValue[] luaArgs = new LuaValue[n];
-        for (int i = 0; i < n; i++) {
-            luaArgs[i] = Coercion.toLua(args[i]);
-        }
-        Varargs result = dispatch(func, Varargs.of(luaArgs));
+        Varargs result = dispatch(func, args);
         if (result.narg() == 0 || result.arg1().isnil()) return null;
         return Coercion.toJava(result.arg1(), Object.class);
     }
@@ -50,12 +44,7 @@ public final class JavaCall {
      */
     public static LuaValue callLua(LuaValue fn, Object... args) {
         if (fn == null || !fn.isfunction()) return LuaValue.NIL;
-        int n = args != null ? args.length : 0;
-        LuaValue[] luaArgs = new LuaValue[n];
-        for (int i = 0; i < n; i++) {
-            luaArgs[i] = Coercion.toLua(args[i]);
-        }
-        Varargs result = dispatch(fn, Varargs.of(luaArgs));
+        Varargs result = dispatch(fn, args);
         return result.narg() == 0 ? LuaValue.NIL : result.arg1();
     }
 
@@ -64,7 +53,12 @@ public final class JavaCall {
      * 省掉一层 Lua 调用帧；其余目标保持完整 {@code LuaCall.invoke} 协议。
      * 判定为何必须精确到 {@code JavaBinding}，见 {@link JavaBinding}。
      */
-    private static Varargs dispatch(LuaValue fn, Varargs args) {
+    private static Varargs dispatch(LuaValue fn, Object[] values) {
+        int n = values == null ? 0 : values.length;
+        Globals owner = LuaValue.ownerOf(fn);
+        LuaValue[] luaArgs = new LuaValue[n];
+        for (int i = 0; i < n; i++) luaArgs[i] = Coercion.toLua(owner, values[i]);
+        Varargs args = Varargs.of(luaArgs);
         if (InvokeSupport.FAST_CALL && fn instanceof JavaBinding && fn instanceof LuaFunction f) {
             return LuaCall.callJavaBinding(f, args);
         }
@@ -113,7 +107,7 @@ public final class JavaCall {
     public static void set(LuaValue target, String key, Object value) {
         if (target == null) return;
         try {
-            LuaValue luaValue = Coercion.toLua(ownerOf(target), value);
+            LuaValue luaValue = Coercion.toLua(LuaValue.ownerOf(target), value);
             if (target instanceof LuaTable t) {
                 t.set(key, luaValue);
             } else {
@@ -124,26 +118,12 @@ public final class JavaCall {
     }
 
     /**
-     * java-only：目标值所属的 {@link Globals}。
-     *
-     * <p>{@link Coercion#toLua(Globals, Object)} 处理 {@code Class} 时需要精确状态：
-     * 当前运行状态推断。Android 每个 Activity 各建一个 Globals，第二个 Activity 尚未
-     * 进入 Lua 执行区时该推断会选中第一个状态；随后写入目标表会因 userdata 跨状态而
-     * 被拒绝。目标表/对象已经携带精确归属，Java 边界写入应优先使用它。
-     */
-    private static Globals ownerOf(LuaValue target) {
-        if (target instanceof LuaTable table) return table.ownerGlobals;
-        if (target instanceof LuaUserdata userdata) return userdata.owner();
-        return null;
-    }
-
-    /**
      * 对 Java 对象包装设置字符串键属性，值经 Coercion 转换。不可写时静默忽略。
      */
     public static void setField(LuaValue target, String key, Object value) {
         if (target == null) return;
         try {
-            target.set(LuaString.newStr(key), Coercion.toLua(value));
+            target.set(LuaString.newStr(key), Coercion.toLua(LuaValue.ownerOf(target), value));
         } catch (RuntimeException ignored) {
         }
     }

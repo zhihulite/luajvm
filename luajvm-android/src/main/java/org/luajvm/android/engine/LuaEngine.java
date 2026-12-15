@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Objects;
 
 
@@ -59,7 +60,8 @@ public class LuaEngine implements LuaContext {
     private ModuleInstaller mModuleInstaller;
     protected String mLuaFileName;
     protected String mLuaFile;
-    protected Globals mGlobals;
+    protected volatile Globals mGlobals;
+    private final AtomicBoolean destroying = new AtomicBoolean();
     /**
      * 供 {@code luajava.bindClass} 兜底查类的 ClassLoader 链，默认空表；
      * 宿主/脚本往里加 loader 后 {@code bindClass} 会真的用上。
@@ -130,7 +132,6 @@ public class LuaEngine implements LuaContext {
         BaseLib.setLuacPreferred(true);
         mGlobals = Platform.standardGlobals();
 
-        initEnv();
         // java diff: Globals.luajavaLib 的声明类型是 LuaValue（core 不认识 bind.JavaLib，
         //   见 CoreLayerContractTest 的分层规则），故经 bind 侧访问器还原具体类型。
         //   standardGlobals() 必然装配 luajava，具名异常兜底将来换 bareGlobals() 的误改。
@@ -139,7 +140,9 @@ public class LuaEngine implements LuaContext {
             throw new IllegalStateException("luajava 未装配：Globals.luajavaLib 不是 JavaLib");
         }
         javaLib.classLoaders = mClassLoaders;
+        javaLib.setLuaContext(new AndroidLuaJavaContext(mLuaContext));
         AndroidLuaJavaContext.setLuaContext(getLuaContext());
+        initEnv();
         String luaPathStr = LuaPathResolver.buildLuaPath(luaDir);
         String rootLuaPath = LuaPathResolver.buildLuaPath(mPathResolver.getRootDir());
 
@@ -187,9 +190,9 @@ public class LuaEngine implements LuaContext {
      */
     protected void initEnv() {
         File initFile = new File(mPathResolver.getLuaDir() + "/init.lua");
-        if (!initFile.exists()) return;
+        if (!LuaPathResolver.luaEntryExists(initFile)) return;
         try {
-            LuaValue f = mGlobals.loadfile("init.lua");
+            LuaValue f = mGlobals.loadfile(initFile.getAbsolutePath());
             if (f.isfunction()) LuaCall.invoke(f, LuaValue.NONE);
             LuaValue debug = mGlobals.get("debugmode");
             if (debug.isnil()) debug = mGlobals.get("debug_mode");
@@ -246,7 +249,7 @@ public class LuaEngine implements LuaContext {
             int len = args != null ? args.length : 0;
             LuaValue[] luaArgs = new LuaValue[len];
             for (int i = 0; i < len; i++) {
-                luaArgs[i] = Coercion.toLua(args[i]);
+                luaArgs[i] = Coercion.toLua(mGlobals, args[i]);
             }
             return LuaCall.invoke(func, Varargs.of(luaArgs)).arg1().toboolean();
         } catch (Exception e) {
@@ -295,18 +298,27 @@ public class LuaEngine implements LuaContext {
     }
 
     public void destroy() {
-        // 先于下面的 mGlobals==null 早退：无论引擎是否初始化成功，都必须解开
-        //   进程级 static 对本 Activity 的强引用（见 AndroidLuaJavaContext.clearLuaContext）。
-        AndroidLuaJavaContext.clearLuaContext(mLuaContext);
-        if (mGlobals == null) return;
-        runFunc("onDestroy");
-        for (LuaGcable gc : mGcList) {
-            try {
-                gc.gc();
-            } catch (Exception ignored) {
+        if (!destroying.compareAndSet(false, true)) return;
+        Globals state = mGlobals;
+        try {
+            if (state != null) runFunc("onDestroy");
+        } finally {
+            mGlobals = null;
+            AndroidLuaJavaContext.clearLuaContext(mLuaContext);
+            for (LuaGcable gc : mGcList) {
+                try {
+                    gc.gc();
+                } catch (Exception ignored) {
+                }
             }
+            mGcList.clear();
+            if (state != null) {
+                JavaLib lib = JavaLib.forGlobals(state);
+                if (lib != null) lib.setLuaContext(null);
+                state.close();
+            }
+            destroying.set(false);
         }
-        mGcList.clear();
     }
 
     @Override
@@ -344,7 +356,8 @@ public class LuaEngine implements LuaContext {
 
     @Override
     public void call(String func, Object... args) {
-        JavaCall.call(mGlobals.get(func), args);
+        Globals state = mGlobals;
+        if (state != null) JavaCall.call(state.get(func), args);
     }
 
     @Override

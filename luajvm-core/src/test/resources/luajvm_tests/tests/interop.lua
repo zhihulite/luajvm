@@ -76,4 +76,70 @@ check(tostring(s) == "hello", "JavaObject tostring 返回内容")
 local s2 = luajava.newInstance("java.lang.StringBuilder"):append("a"):append("b"):toString()
 check(s2 == "ab", "StringBuilder 链式调用")
 
+local wide = 4294967297
+check(Math.abs(1) == 1 and Math.abs(-wide) == wide, "abs int -> long")
+check(Math.max(1, 2) == 2 and Math.max(1, wide) == wide, "max second arg")
+check(InteropTestBean.pick(wide) == "long:4294967297", "long first")
+check(InteropTestBean.pick(1) == "int:1", "long -> int")
+check(InteropTestBean.pick(-2147483649) == "long:-2147483649", "negative long")
+check(InteropTestBean.floating(0.5) == "float", "float")
+check(InteropTestBean.floating(0.123456789) == "double", "float -> double")
+local Decimal = luajava.bindClass("java.math.BigDecimal")
+check(Decimal(1):longValue() == 1 and Decimal(wide):longValue() == wide, "constructor")
+local a = {1}
+check(InteropTestBean.pick(a) == "int[]", "array of integers")
+a[1] = "a"
+check(InteropTestBean.pick(a) == "String[]", "array after mutation")
+for i = 1, 30 do a[i] = i end
+a[2] = "not a number"
+check(not pcall(InteropTestBean.pick, a), "mixed array must reject both overloads")
+check(not pcall(InteropTestBean.pack), "required argument missing")
+check(InteropTestBean.pack(7) == "7:0" and InteropTestBean.pack(7, {"x", "y"}) == "7:2",
+      "empty and spread varargs")
+local Required = InteropTestBean.RequiredArgs
+check(not pcall(function() return Required() end), "required constructor argument missing")
+check(Required(1, "x").size == 2, "constructor varargs")
+local UUID = luajava.bindClass("java.util.UUID")
+local uuidOk, uuid = pcall(function() return UUID(int(1), int(2)) end)
+check(uuidOk and uuid:getLeastSignificantBits() == 2, "boxed int -> single constructor long")
+local rejectOk, rejectErr = pcall(function() return InteropTestBean.RejectTable({}) end)
+check(not rejectOk and tostring(rejectErr):find("rejected table"), "constructor error must reach Lua")
+local beans = InteropTestBean({bean})
+check(#beans == 1 and beans[0].count == bean.count, "table shorthand for object array")
+local letter = char(65)
+bean.letter = letter
+check(InteropTestBean.code(letter) == 65 and bean.letter == 65, "boxed char")
+check(char.array({letter})[0] == 65, "boxed char in array")
+check(bean[""] == nil, "empty property")
+local ok, err = pcall(luajava.instanceof, bean, nil)
+check(not ok and not tostring(err):find("NullPointerException"), "instanceof invalid class")
+local Runnable = luajava.bindClass("java.lang.Runnable")
+ok, err = pcall(function() return Runnable() end)
+check(not ok and tostring(err):find("constructor"), "missing constructor")
+luajava.clear(InteropTestBean)
+check(luajava.bindClass("org.luajvm.test.InteropTestBean")().count == 0, "rebind cleared class")
+
+do
+  local obj = luajava.newInstance("java.lang.StringBuilder")
+  local weak = setmetatable({}, {__mode="v"})
+  local function attach()
+    local value = {}
+    obj.saved = value
+    weak[1] = value
+  end
+  attach()
+  collectgarbage()
+  collectgarbage()
+  check(weak[1] ~= nil and weak[1] == obj.saved, "extras on a local userdata survive GC")
+  debug.setuservalue(obj, "user")
+  collectgarbage()
+  check(weak[1] ~= nil and weak[1] == obj.saved and debug.getuservalue(obj) == "user",
+        "object extras and uservalue are distinct GC references")
+  obj.saved = nil
+  collectgarbage()
+  collectgarbage()
+  check(weak[1] == nil, "clearing an extra releases its value")
+end
+local Bool = luajava.bindClass("java.lang.Boolean")
+check(Bool.logicalAnd(boolean(false), true) == false, "unbox Boolean.FALSE")
 print("interop.lua PASS")

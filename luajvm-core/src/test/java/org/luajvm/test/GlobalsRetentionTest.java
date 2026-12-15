@@ -1,3 +1,4 @@
+// java-only: Globals 登记表、宿主释放和挂起协程的回收门禁。
 package org.luajvm.test;
 
 import org.luajvm.bind.Platform;
@@ -6,6 +7,7 @@ import org.luajvm.core.LuaTable;
 import org.luajvm.vm.LuaPlatform;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 
 /**
@@ -36,7 +38,9 @@ public final class GlobalsRetentionTest {
     private static final int STATES = 12;
     private static int failures;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        clearedDuringUpdate(true);
+        clearedDuringUpdate(false);
         run("plain", false);
         run("luajava", true);
         runSuspendedCoroutines();
@@ -45,6 +49,31 @@ public final class GlobalsRetentionTest {
             System.exit(1);
         }
         System.out.println("GlobalsRetentionTest: PASS");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void clearedDuringUpdate(boolean register) throws Exception {
+        Globals first = LuaPlatform.standardGlobals();
+        Globals second = LuaPlatform.standardGlobals();
+        if (register) LuaTable.unregisterGlobals(second);
+        Field active = Class.forName("org.luajvm.core.LuaStates").getDeclaredField("active");
+        active.setAccessible(true);
+        WeakReference<Globals>[] refs = (WeakReference<Globals>[]) active.get(null);
+        if (refs[0].get() != first) throw new AssertionError("expected isolated registry");
+        refs[0] = new WeakReference<>(first) {
+            @Override
+            public Globals get() {
+                Globals g = super.get();
+                clear();
+                return g;
+            }
+        };
+        if (register) LuaTable.registerGlobals(second);
+        else LuaTable.unregisterGlobals(second);
+        check("cleared reference during " + (register ? "register" : "unregister"),
+                LuaTable.activeGlobalsCount() == (register ? 1 : 0));
+        first.close();
+        second.close();
     }
 
     private static void run(String label, boolean useLuajava) {

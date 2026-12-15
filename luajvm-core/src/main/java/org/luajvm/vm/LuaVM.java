@@ -1700,7 +1700,7 @@ public final class LuaVM {
                             //   trap==0 保证无 debug hook - hook 需 precallC 触发的 call/return 事件。
                             //   nextEntryOnStack 直写 ra+3/ra+4；nr==0 写 NIL 让 TFORLOOP 退出。
                             // java diff: 快路径逻辑在 FlatTFor.inlineNext（小而热的静态方法，利于 C2 内联）
-                            if (trap == 0 && FlatTFor.INLINE_NEXT
+                            if (trap == 0 && C <= 2 && FlatTFor.INLINE_NEXT
                                     && FlatTFor.inlineNext(func, state, stack, ra)) {
                                 // k,v 已在 ra+3,ra+4（或 NIL 在 ra+3）；下一指令 TFORLOOP 检查 ra+3。
                             } else {
@@ -2011,7 +2011,6 @@ public final class LuaVM {
             } else {
                 Long intBox = null;
                 double flim = 0;
-                boolean hasFlim = false;
                 if (limit instanceof LuaFloat lf) {
                     double f = lf.todouble();
                     double r = Math.floor(f);
@@ -2019,7 +2018,6 @@ public final class LuaVM {
                     intBox = fitsLong(r);
                     if (intBox == null) {
                         flim = f;
-                        hasFlim = true;
                     }
                 } else if (limit instanceof LuaString ls) {
                     LuaNumber nn = ls.scannumber();
@@ -2032,7 +2030,6 @@ public final class LuaVM {
                         intBox = fitsLong(r);
                         if (intBox == null) {
                             flim = f;
-                            hasFlim = true;
                         }
                     }
                 } else {
@@ -2045,9 +2042,11 @@ public final class LuaVM {
                     if (flim > 0) {
                         if (is < 0) return 1;
                         lv = Long.MAX_VALUE;
-                    } else {
+                    } else if (flim < 0) {
                         if (is > 0) return 1;
                         lv = Long.MIN_VALUE;
+                    } else {
+                        return 1;  // lvm.c: forlimit — NaN
                     }
                 }
             }
@@ -2074,7 +2073,7 @@ public final class LuaVM {
             double is = forNumber(step, "step");
             double iv = forNumber(init, "initial value");
             if (is == 0) LuaErrors.runErrorWithInfo("'for' step is zero");
-            if ((is > 0 && lim < iv) || (is < 0 && iv < lim)) {
+            if (!(is <= 0 ? iv >= lim : lim >= iv)) {
                 return 1;
             } else {
                 stack[ra] = LuaFloat.valueOf(lim);
@@ -2187,7 +2186,7 @@ public final class LuaVM {
         }
         ci.top = func + 1 + fsize;
         CallInfo.savepc(ci, 0);
-        ci.callstatus |= CallInfo.CIST_TAIL;
+        ci.callstatus = (ci.callstatus & ~CallInfo.MAX_CCMT) | CallInfo.CIST_TAIL;
         L.top = func + B;
     }
 

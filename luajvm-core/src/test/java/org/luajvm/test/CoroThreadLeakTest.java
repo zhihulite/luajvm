@@ -1,3 +1,4 @@
+// java-only: 协程线程交接、关闭与回收门禁。
 package org.luajvm.test;
 
 import org.luajvm.bind.Platform;
@@ -9,6 +10,8 @@ import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
 
 import java.lang.ref.WeakReference;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.luajvm.core.ContSupport;
 
 /**
@@ -57,6 +60,7 @@ public final class CoroThreadLeakTest {
         // SPI 默认实现为虚拟线程；平台线程模式由测试注册的平台实现覆盖（LuajvmTestRunner
         //   经 -Dluajvm.test.platformcoro 分流），core 不再有属性开关
         System.out.println("  线程模式: " + (LuaThread.coroutineThreadsIsVirtual() ? "虚拟线程" : "平台线程"));
+        interruptedResumeCompletes();
         if (LuaThread.coroutineThreadsIsVirtual()) {
             yieldedCoroThreadTerminates();
         } else {
@@ -72,6 +76,29 @@ public final class CoroThreadLeakTest {
             System.exit(1);
         }
         System.out.println("CoroThreadLeakTest: PASS");
+    }
+
+    private static void interruptedResumeCompletes() throws Exception {
+        FutureTask<Boolean> resume = new FutureTask<>(() -> {
+            Globals g = Platform.standardGlobals();
+            try {
+                g.execute("co = coroutine.create(function() coroutine.yield(7) return 8 end)");
+                LuaThread co = (LuaThread) g.get("co");
+                Thread.currentThread().interrupt();
+                Varargs first = co.lua_resume(LuaValue.NONE);
+                Varargs last = co.lua_resume(LuaValue.NONE);
+                return first.arg1() == LuaValue.TRUE && first.arg(2).toint() == 7
+                        && last.arg1() == LuaValue.TRUE && last.arg(2).toint() == 8
+                        && Thread.currentThread().isInterrupted();
+            } finally {
+                Thread.interrupted();
+                g.close();
+            }
+        });
+        Thread caller = new Thread(resume, "interrupted-resume");
+        caller.setDaemon(true);
+        caller.start();
+        check(resume.get(5, TimeUnit.SECONDS), "中断后两次 resume 均须完成并保留宿主中断状态");
     }
 
     /**

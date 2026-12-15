@@ -58,8 +58,84 @@ abstract class ExecutableBinding extends LuaFunction implements JavaBinding {
         return created;
     }
 
-    /** 打分。方法重载打分跳过 arg1（receiver），构造器无 receiver 全量打分。 */
-    abstract int score(Varargs args);
+    // java-only: 参数范围和 Java 数值转换的评分边界一致。
+    private enum IntegerRange {
+        NEGATIVE_BYTE, POSITIVE_BYTE, NEGATIVE_SHORT, POSITIVE_SHORT, CHAR, INT, LONG;
+
+        static IntegerRange of(long n) {
+            if (n == (byte) n) return n < 0 ? NEGATIVE_BYTE : POSITIVE_BYTE;
+            if (n == (short) n) return n < 0 ? NEGATIVE_SHORT : POSITIVE_SHORT;
+            if (n >= 0 && n <= Character.MAX_VALUE) return CHAR;
+            return n == (int) n ? INT : LONG;
+        }
+    }
+
+    static abstract class Overloads<E extends ExecutableBinding> extends LuaFunction implements JavaBinding {
+        // java-only: -Dluajvm.bindoverloadcache=false 每次调用均重新评分。
+        private static final boolean CACHE = Boolean.parseBoolean(
+                System.getProperty("luajvm.bindoverloadcache", "true"));
+        final E[] candidates;
+        private volatile Entry<E> cached;
+
+        Overloads(E[] candidates) {
+            this.candidates = candidates;
+        }
+
+        private static Object key(LuaValue value) {
+            return switch (value.type()) {
+                case LuaValue.TNUMBER -> value.isinteger() ? IntegerRange.of(value.tolong()) : null;
+                case LuaValue.TSTRING, LuaValue.TBOOLEAN -> value.getClass();
+                default -> null;
+            };
+        }
+
+        private record Entry<E>(Object[] keys, E best) {
+            boolean matches(Varargs args) {
+                if (args.narg() != keys.length) return false;
+                for (int i = 0; i < keys.length; i++) {
+                    if (keys[i] != key(args.arg(i + 1))) return false;
+                }
+                return true;
+            }
+        }
+
+        final E select(Varargs args, String kind) {
+            E best = match(args);
+            if (best == null) throw LuaErrors.errorObject("no coercible public " + kind + "\n" + this);
+            return best;
+        }
+
+        final E match(Varargs args) {
+            Entry<E> hit = cached;
+            if (CACHE && hit != null && hit.matches(args)) return hit.best;
+            int score = Coercion.SCORE_UNCOERCIBLE;
+            E best = null;
+            for (E candidate : candidates) {
+                int current = MemberSupport.score(candidate.params, args);
+                if (current < score) {
+                    best = candidate;
+                    score = current;
+                    if (score == 0) break;
+                }
+            }
+            if (!CACHE || best == null) return best;
+            int count = args.narg();
+            if (count == 0 || key(args.arg1()) == null) return best;
+            Object[] keys = new Object[count];
+            for (int i = 0; i < count; i++) {
+                keys[i] = key(args.arg(i + 1));
+                if (keys[i] == null) return best;
+            }
+            cached = new Entry<>(keys, best);
+            return best;
+        }
+    }
+
+    final Object[] convertedArguments(Varargs args) {
+        if (!params.accepts(args.narg()))
+            throw LuaErrors.errorObject("wrong number of arguments for " + member);
+        return MemberSupport.convertArgs(params, args);
+    }
 
     /**
      * 无 receiver 的统一调用协议（构造器用）：参数个数硬校验 + 转换 + 执行。
@@ -67,9 +143,7 @@ abstract class ExecutableBinding extends LuaFunction implements JavaBinding {
      * LuaError，转换类错误统一 "coercion error" 前缀。
      */
     Varargs invokeConverted(Varargs args) {
-        if (params.varargs == null && params.fixedargs.length != args.narg())
-            throw new IllegalArgumentException(member.toString());
-        Object[] a = MemberSupport.convertArgs(params, args);
+        Object[] a = convertedArguments(args);
         try {
             return invoke(a);
         } catch (InvocationTargetException e) {

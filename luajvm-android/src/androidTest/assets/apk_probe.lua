@@ -28,6 +28,32 @@ probe("import", function()
   assert(LuaAdapter ~= nil, "LuaAdapter 未导入")
 end)
 
+-- 与 ChunkTest 使用相同的源文本和 vanilla Lua 5.5.1 输出。
+probe("chunk", function()
+  local util = luajava.bindClass("org.luajvm.android.util.LuaUtil")
+  local constants = {}
+  for i = 1, 175 do constants[i] = '"resource_' .. i .. '"' end
+  local binary = string.rep("a", 88) .. "\\0\\255"
+  local source = string.format([[
+local texts = {%s}
+local function first() return "%s", "", "resource_128", "resource_127" end
+local function second() return "%s", "", "resource_128", "resource_127" end
+return #texts, first(), second()
+]], table.concat(constants, ","), binary, binary)
+  local fn = assert(load(source, "chunk"))
+  local expected = {
+    [false] = "d6a2610274873593134ebd2afe94f296e12c68b2",
+    [true] = "e82d1a0130819b450c22e19b6e5705f95c64162a",
+  }
+  for strip, hash in pairs(expected) do
+    local bytes = string.dump(fn, strip)
+    assert(util.sha1(bytes) == hash, "chunk digest mismatch, strip=" .. tostring(strip))
+    local n, a, b, empty, key128, key127 = assert(load(bytes, "chunk", "b"))()
+    assert(n == 175 and a == string.rep("a", 88) .. "\0\255" and b == a)
+    assert(empty == "" and key128 == "resource_128" and key127 == "resource_127")
+  end
+end)
+
 -- ── 1. loadlayout 建 View 树 ──────────────────────────────────────────────
 -- textSize 的四种写法都要能落到真实 DisplayMetrics 上（"16" 视作 sp、"16px"、
 --   "16dp"、"5%" 按屏宽百分比）；只验证不抛且能取回 View，具体像素值在 Java 侧断言。

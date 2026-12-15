@@ -86,7 +86,7 @@ configurations {
 
 dependencies {
     // 签名包带 classifier（coreLib2.signature），版本目录不支持 classifier 故字面量
-    snifferSignature 'com.toasttab.android:gummy-bears-api-24:0.15.0:coreLib2@signature'
+    snifferSignature 'com.toasttab.android:gummy-bears-api-24:0.16.0:coreLib2@signature'
 }
 
 // 制品级 API-24 门禁：Animal Sniffer 对重写后的 jar 做签名核对。

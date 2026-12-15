@@ -60,7 +60,7 @@ final class MemberSupport {
     static int score(ParamInfo p, Varargs args) {
         int n = args.narg();
         int s = 0;
-        if (n < p.fixedargs.length) return SCORE_UNCOERCIBLE;
+        if (!p.accepts(n)) return SCORE_UNCOERCIBLE;
         VarargsMode mode = varargsMode(p, args);
         // 参数个数超出固定形参的罚分：varargs 调用须让位于精确个数的固定参数重载
         //   （append("x") 不得被 append(Object...) 抢走）。TABLE_SPREAD 例外：
@@ -146,6 +146,10 @@ final class MemberSupport {
         final Coercion.Adapter varargs;
         final Coercion.Adapter vararg2;
         final Class<?> varclass;
+
+        boolean accepts(int count) {
+            return count == fixedargs.length || (varargs != null && count > fixedargs.length);
+        }
 
         ParamInfo(Class<?>[] params, int modifiers) {
             boolean isVarargs = (modifiers & METHOD_MODIFIERS_VARARGS) != 0;

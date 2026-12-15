@@ -17,6 +17,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -62,14 +63,8 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
     final ConcurrentHashMap<LuaValue, AccessType> getAccessTypeCache = new ConcurrentHashMap<>();
     final ConcurrentHashMap<LuaValue, AccessType> memberAccessTypeCache = new ConcurrentHashMap<>();
     final ConcurrentHashMap<LuaValue, AccessType> setAccessTypeCache = new ConcurrentHashMap<>();
-    // java-only: 被包装对象是否走集合取值/赋值语义（Map/List/LuaTable）。
-    //   [按类而非按键]判定只依赖被包装对象的运行时类型，与 key 无关；JavaClass 正以
-    //   udatamem.getClass() 为缓存键（见 forClass）⇒ 同一 JavaClass 下所有实例结论一致。
-    //   [不得按键缓存]集合的 key 是用户数据的任意键，键空间无限——按 key 缓存会让
-    //   条目数随互异键数单调增长且与 Globals 同寿、fullGC 不回落。
-    //   [快路径]省去每次集合访问重走 Field/Method/InnerClass 三次查表与 getter 探测。
-    boolean collectionAccess;
-    private boolean collectionAccessComputed;
+    // java-only: 集合能力取自被绑定类，按实例接收者启用。
+    private final boolean collectionAccess;
     // ConcurrentHashMap：会被主线程与后台执行区并发读写
     final ConcurrentHashMap<LuaValue, LuaValue> cachedStaticFinals = new ConcurrentHashMap<>();
     final ConcurrentHashMap<LuaValue, LuaValue> cachedGetters = new ConcurrentHashMap<>();
@@ -92,6 +87,8 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
     JavaClass(Class<?> clazz) {
         super(clazz);
         this.javaClass = this;
+        collectionAccess = Map.class.isAssignableFrom(clazz)
+                || List.class.isAssignableFrom(clazz) || LuaTable.class.isAssignableFrom(clazz);
     }
 
     /** 按状态缓存：JavaClass 携带 ownerGlobals，不可跨 Globals 复用。 */
@@ -100,6 +97,7 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
         LuaValue cached = g.javaClassCache.get(clazz);
         if (cached instanceof JavaClass jc) return jc;
         JavaClass jc = new JavaClass(clazz);
+        LuaTable.bindValue(g, jc);
         g.javaClassCache.put(clazz, jc);
         return jc;
     }
@@ -143,19 +141,16 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
                         LuaErrors.error(e);
                     }
                 }
-                if (Map.class.isAssignableFrom(obj))
-                    return Coercion.toLua(new Coercion.ContainerCoercion(
-                            Coercion.ContainerCoercion.Kind.MAP, obj).coerce(arg));
-
-                if (List.class.isAssignableFrom(obj))
-                    return Coercion.toLua(new Coercion.ContainerCoercion(
-                            Coercion.ContainerCoercion.Kind.COLLECTION, obj).coerce(arg));
-                try {
-                    LuaValue ctor = get(NEW);
+                if (Map.class.isAssignableFrom(obj) || Collection.class.isAssignableFrom(obj))
+                    return Coercion.toLua(owner(), Coercion.toJava(arg, obj));
+                LuaValue ctor = get(NEW);
+                if (ctor instanceof JavaConstructor.Overload overload) {
+                    JavaConstructor best = overload.match(args);
+                    if (best != null) return overload.construct(best, args);
+                } else if (ctor != null && !ctor.isnil()) {
                     return callCtor(ctor, args).arg1();
-                } catch (Exception e) {
-                    return Coercion.toLua(new Coercion.ArrayCoercion(obj).coerce(arg));
                 }
+                return Coercion.toLua(owner(), new Coercion.ArrayCoercion(obj).coerce(arg));
             }
             if (obj.isPrimitive()) {
                 return new JavaObject(Coercion.toJava(arg, obj));
@@ -172,7 +167,9 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
      * {@code LuaCall.callJavaBinding} 直调，省掉一整层 Lua 调用帧
      * （理由与实测见 {@code LuaCall.callJavaBinding}）。
      */
-    private static Varargs callCtor(LuaValue ctor, Varargs args) {
+    private Varargs callCtor(LuaValue ctor, Varargs args) {
+        if (ctor == null || ctor.isnil())
+            throw LuaErrors.errorObject("no public constructor for " + ((Class<?>) udatamem).getName());
         if (InvokeSupport.FAST_CALL && ctor instanceof LuaFunction fn) {
             return LuaCall.callJavaBinding(fn, args);
         }
@@ -184,21 +181,8 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
         return this;
     }
 
-    /**
-     * java-only: 被包装对象是否走集合语义，按类算一次后复用。
-     *
-     * <p>入参是被包装实例本身而非 {@code udatamem}：{@code JavaClass} 自己的
-     * {@code udatamem} 是 {@code Class} 对象（不是集合），而其它 {@code JavaObject}
-     * 的 {@code javaClass} 才指向以该实例类型为键的 {@code JavaClass}。
-     */
     boolean isCollectionAccess(Object instance) {
-        if (!collectionAccessComputed) {
-            collectionAccess = instance instanceof Map
-                    || instance instanceof List
-                    || instance instanceof LuaTable;
-            collectionAccessComputed = true;
-        }
-        return collectionAccess;
+        return collectionAccess && instance != udatamem;
     }
 
     Field getField(LuaValue key) {
@@ -298,12 +282,8 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
             constructor.setAccessible(true);
             constructors.add(JavaConstructor.forConstructor(constructor));
         }
-        return switch (constructors.size()) {
-            case 0 -> null;
-            case 1 -> constructors.get(0);
-            default -> JavaConstructor.forConstructors(
-                    constructors.toArray(new JavaConstructor[0]));
-        };
+        if (constructors.isEmpty()) return null;
+        return new JavaConstructor.Overload(this, constructors.toArray(new JavaConstructor[0]));
     }
 
     /**
@@ -390,10 +370,13 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
     @Override
     public LuaValue get(LuaValue key) {
         if (key.isnumber())
-            return Coercion.arrayCoercion.coerce(Array.newInstance((Class<?>) touserdata(), key.toint()));
+            return Coercion.arrayCoercion.coerce(Array.newInstance((Class<?>) touserdata(), JavaCollection.arrayLength(key.checklong())));
         return switch (key.toJavaString()) {
             case "override" -> new JavaOverride(this);
-            case "new" -> getMethod(key);
+            case "new" -> {
+                LuaValue constructor = getMethod(key);
+                yield constructor == null ? NIL : constructor;
+            }
             case "array" -> new LuaFunction() {
                 @Override
                 public Varargs call(Varargs args) {

@@ -24,18 +24,14 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 public final class HttpCore {
     public static Map<String, String> getDefaultHeaders() {
@@ -98,14 +94,21 @@ public final class HttpCore {
      * 字节与其 UTF-8 编码相同，不受影响。
      *
      * <p>其余类型走通用转换。userdata 取出所载 Java 对象，故 {@code File} 载荷进
-     * {@code formatBody} 的 File 分支。Lua 表经 {@code ObjectCoercion} 原样返回
-     * {@code LuaTable}（不是 {@code Map}），{@code formatBody} 无对应分支即落
-     * default 返回 null —— 表单体须用 {@code post(url, data, files)} 的 data 形参，
-     * 那条路径按 Map 编码。
+     * {@code formatBody} 的 File 分支。Lua 表在调用线程转换成表单快照。
      */
     static Object luaBody(LuaValue body) {
         if (body == null || body.isnil()) return null;
         if (body.type() == LuaValue.TSTRING) return Coercion.toJava(body, byte[].class);
+        if (body.istable()) {
+            Map<String, String> form = new LinkedHashMap<>();
+            LuaValue key = LuaValue.NIL;
+            while (true) {
+                Varargs pair = body.next(key);
+                key = pair.arg1();
+                if (key.isnil()) return form;
+                form.put(key.toJavaString(), pair.arg(2).toJavaString());
+            }
+        }
         return Coercion.toJava(body, Object.class);
     }
 
@@ -200,7 +203,7 @@ public final class HttpCore {
         }
 
         public boolean isBinary() {
-            return bytes != null;
+            return text == null && bytes != null;
         }
 
         @Override
@@ -251,6 +254,8 @@ public final class HttpCore {
     // ==================== Response ====================
 
     static class Response {
+        private static final Pattern PARAMETER = Pattern.compile(
+                ";\\s*([^;=\\s]+)\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))");
         final int code;
         final String textBody;
         final byte[] rawBody;
@@ -263,29 +268,29 @@ public final class HttpCore {
             this.rawBody = raw;
             this.cookies = cookies;
             this.headers = headers;
-            this.contentType = extractContentType(headers);
-            this.textBody = isText() ? new String(raw, detectCharset(headers)) : null;
+            List<String> types = headerValues(headers, "Content-Type");
+            this.contentType = extractContentType(types);
+            this.textBody = isText() ? new String(raw, detectCharset(types)) : null;
         }
 
-        private static String extractContentType(Map<String, List<String>> h) {
-            List<String> ct = headerValues(h, "Content-Type");
+        private static String extractContentType(List<String> ct) {
             if (ct == null || ct.isEmpty()) return null;
             String s = ct.get(0);
             int i = s.indexOf(';');
-            return i == -1 ? s : s.substring(0, i);
+            return (i == -1 ? s : s.substring(0, i)).trim();
         }
 
-        private static Charset detectCharset(Map<String, List<String>> h) {
-            List<String> ct = headerValues(h, "Content-Type");
+        private static Charset detectCharset(List<String> ct) {
             if (ct != null) {
                 for (String s : ct) {
-                    int i = s.indexOf("charset=");
-                    if (i != -1) {
-                        i += 8;
-                        int e = s.indexOf(";", i);
+                    Matcher parameter = PARAMETER.matcher(s);
+                    while (parameter.find()) {
+                        if (!"charset".equalsIgnoreCase(parameter.group(1))) continue;
+                        String quoted = parameter.group(2);
                         try {
-                            return Charset.forName(s.substring(i, e == -1 ? s.length() : e));
-                        } catch (Exception ignored) {
+                            return Charset.forName(quoted != null ? quoted : parameter.group(3));
+                        } catch (IllegalArgumentException ignored) {
+                            // 无效编码继续查找，最终回落到 UTF-8。
                         }
                     }
                 }
@@ -295,7 +300,7 @@ public final class HttpCore {
 
         boolean isText() {
             if (contentType == null) return true;
-            String ct = contentType.toLowerCase();
+            String ct = contentType.toLowerCase(Locale.ROOT);
             return ct.startsWith("text/")
                     || ct.contains("json")
                     || ct.contains("xml")
@@ -321,53 +326,11 @@ public final class HttpCore {
         // volatile：Lua 线程 setDefaultHeaders、IO 线程 execute 读
         static volatile Map<String, String> sDefaultHeaders;
 
-        static final TrustManager[] TRUST_ALL = new TrustManager[]{new X509TrustManager() {
-            public void checkClientTrusted(X509Certificate[] a, String b) {
-            }
-
-            public void checkServerTrusted(X509Certificate[] a, String b) {
-            }
-
-            public X509Certificate[] getAcceptedIssuers() {
-                return new X509Certificate[0];
-            }
-        }};
-
-        static volatile SSLSocketFactory sTrustAllFactory;
-
-        /** 惰性构建 trust-all factory，全程只建一次；失败返回 null 回落平台默认信任。 */
-        static SSLSocketFactory trustAllFactory() {
-            SSLSocketFactory f = sTrustAllFactory;
-            if (f == null) {
-                synchronized (RequestExecutor.class) {
-                    f = sTrustAllFactory;
-                    if (f == null) {
-                        try {
-                            SSLContext c = SSLContext.getInstance("TLS");
-                            c.init(null, TRUST_ALL, new SecureRandom());
-                            f = c.getSocketFactory();
-                        } catch (Exception e) {
-                            LuaConfig.logError("HttpCore", e);
-                            return null;
-                        }
-                        sTrustAllFactory = f;
-                    }
-                }
-            }
-            return f;
-        }
-
         static Response execute(String m, String url, Map<String, String> h, Object b, boolean multipart) {
             HttpURLConnection conn = null;
             Map<String, Long> sizes = new LinkedHashMap<>();
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
-                // trust-all 只在配置开启时逐连接装配，不做进程级 setDefaultSSLSocketFactory：
-                //   全局替换会波及宿主自身网络栈，且静态块时机早于宿主写入配置
-                if (conn instanceof HttpsURLConnection https && LuaConfig.isSslTrustAll()) {
-                    SSLSocketFactory f = trustAllFactory();
-                    if (f != null) https.setSSLSocketFactory(f);
-                }
                 conn.setConnectTimeout(LuaConfig.getHttpTimeout());
                 // 无 readTimeout 时 socket 读可以无限挂起：future.cancel(true) 打不断
                 // 阻塞读（interrupt 不碰 socket），cachedThreadPool 侧线程/连接无上界堆积
@@ -413,21 +376,16 @@ public final class HttpCore {
             }
         }
 
-        private static Response handleResponse(HttpURLConnection c) throws IOException {
+        static Response handleResponse(HttpURLConnection c) throws IOException {
             int code = c.getResponseCode();
             Map<String, List<String>> h = c.getHeaderFields();
-            byte[] body = readAllBytes(c);
+            byte[] body = readAllBytes(c, code);
             return new Response(code, body, cookies(h), h);
         }
 
-        private static byte[] readAllBytes(HttpURLConnection c) throws IOException {
-            try (InputStream i = c.getInputStream()) {
-                return readStream(i);
-            } catch (IOException e) {
-                try (InputStream i = c.getErrorStream()) {
-                    if (i != null) return readStream(i);
-                    throw e;
-                }
+        private static byte[] readAllBytes(HttpURLConnection c, int code) throws IOException {
+            try (InputStream stream = code >= 400 ? c.getErrorStream() : c.getInputStream()) {
+                return stream == null ? new byte[0] : readStream(stream);
             }
         }
 
@@ -447,7 +405,7 @@ public final class HttpCore {
             return sb.toString();
         }
 
-        private static byte[] formatBody(Object b) throws IOException {
+        static byte[] formatBody(Object b) throws IOException {
             switch (b) {
                 case String s -> {
                     return s.getBytes(StandardCharsets.UTF_8);
@@ -460,8 +418,7 @@ public final class HttpCore {
                         return LuaUtil.readAll(in);
                     }
                 }
-                case Map<?, ?> ignored -> {
-                    @SuppressWarnings("unchecked") Map<String, String> m = (Map<String, String>) b;
+                case Map<?, ?> m -> {
                     return formatMap(m).getBytes(StandardCharsets.UTF_8);
                 }
                 case null, default -> {
@@ -471,12 +428,12 @@ public final class HttpCore {
         }
 
         // form 体按 application/x-www-form-urlencoded 编码：裸拼会让 &/=/%/非 ASCII 静默错乱
-        private static String formatMap(Map<String, String> m) {
+        private static String formatMap(Map<?, ?> m) {
             if (m == null || m.isEmpty()) return "";
             StringBuilder sb = new StringBuilder();
-            for (Map.Entry<String, String> e : m.entrySet())
-                sb.append(urlEncode(e.getKey())).append("=")
-                        .append(urlEncode(e.getValue())).append("&");
+            for (Map.Entry<?, ?> e : m.entrySet())
+                sb.append(urlEncode(String.valueOf(e.getKey()))).append("=")
+                        .append(urlEncode(String.valueOf(e.getValue()))).append("&");
             sb.setLength(sb.length() - 1);
             return sb.toString();
         }

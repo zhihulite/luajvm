@@ -18,6 +18,7 @@ import java.util.concurrent.Future;
 
 public class thread extends LuaFunction implements LuaGcable {
     private final LuaContext mContext;
+    private volatile boolean closed;
     /**
      * 任务提交即登记，gc 时取消：任务 lambda 捕获 mContext（Activity）与 Lua 闭包，
      * 不取消的话引擎销毁后任务仍把整棵 Activity 钉到自然结束（HTTP 最长 30s）。
@@ -32,6 +33,7 @@ public class thread extends LuaFunction implements LuaGcable {
 
     @Override
     public Varargs call(Varargs args) {
+        if (closed) return LuaValue.NIL;
         LuaValue func = args.arg1();
         // 零参调用时 narg()-1 为 -1，不夹紧会抛 NegativeArraySizeException
         LuaValue[] argv = new LuaValue[Math.max(args.narg() - 1, 0)];
@@ -44,18 +46,21 @@ public class thread extends LuaFunction implements LuaGcable {
         }
 
         Future<?> future = LuaScheduler.getInstance().runOnIo(() -> {
+            if (closed) return;
             try {
                 LuaCall.invoke(func, Varargs.of(argv));
             } catch (Exception e) {
-                mContext.sendError("thread", e);
+                if (!closed) mContext.sendError("thread", e);
             }
         });
         mFutures.add(future);
+        if (closed && mFutures.remove(future)) future.cancel(true);
         return Coercion.toLua(future);
     }
 
     @Override
     public void gc() {
+        closed = true;
         for (Future<?> future : mFutures) {
             future.cancel(true);
         }
@@ -64,6 +69,6 @@ public class thread extends LuaFunction implements LuaGcable {
 
     @Override
     public boolean isGc() {
-        return false;
+        return closed;
     }
 }

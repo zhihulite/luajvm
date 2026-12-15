@@ -884,10 +884,10 @@ public final class LuaString extends LuaValue {
                 return null;  // java diff: reject trailing garbage (was silently accepted)
             return LuaInteger.valueOf(neg ? -a : a);
         }
-        // 十进制整数：拒绝 '.'/'e'/'E'/'p'/'P'
+        // lobject.c: l_str2int
         for (int j = i; j < s.length(); j++) {
             char c = s.charAt(j);
-            if (c == '.' || c == 'e' || c == 'E' || c == 'p' || c == 'P') return null;
+            if (c < '0' || c > '9') return null;
         }
         try {
             long v = Long.parseLong(s);
@@ -900,14 +900,12 @@ public final class LuaString extends LuaValue {
     // luaO_str2num 浮点
     private static LuaFloat tryParseFloat(String s) {
         if (s.isEmpty()) return null;
-        boolean neg = false;
         int i = 0;
         if (s.charAt(0) == '-' || s.charAt(0) == '+') {
-            neg = s.charAt(0) == '-';
             i++;
         }
         if (i + 1 < s.length() && s.charAt(i) == '0' && (s.charAt(i + 1) == 'x' || s.charAt(i + 1) == 'X')) {
-            return parseHexFloatStr(s, neg);
+            return parseHexFloatStr(s);
         }
         if (looksLikeDecimalFloat(s, i, '.')) {
             try {
@@ -994,64 +992,32 @@ public final class LuaString extends LuaValue {
     }
 
     // lua_strx2number; java: 也接受本地小数点
-    private static LuaFloat parseHexFloatStr(String s, boolean neg) {
-        // 格式: [+-]?0x[HHH][.HHH][p+/-EE]
+    public static LuaFloat parseHexFloatStr(String s) {
         char decPoint = DecimalFormatSymbols.getInstance().getDecimalSeparator();
-        int i = 0;
-        if (i < s.length() && (s.charAt(i) == '-' || s.charAt(i) == '+')) i++;
-        if (i + 1 < s.length() && s.charAt(i) == '0' && (s.charAt(i + 1) == 'x' || s.charAt(i + 1) == 'X'))
-            i += 2;
-        double r = 0.0;
-        int sigdig = 0;
-        int nosigdig = 0;
-        int e = 0;
-        boolean hasdot = false;
-        boolean hasDigit = false;
-        final int MAXSIGDIG = 200;
-        while (i < s.length()) {
-            char c = s.charAt(i);
-            if (c == '.' || c == decPoint) {
-                if (hasdot) break;
-                hasdot = true;
-            } else {
-                int d = hexDigit(c);
-                if (d < 0) break;
-                hasDigit = true;
-                if (sigdig == 0 && d == 0) {
-                    nosigdig++;
-                } else if (++sigdig <= MAXSIGDIG) {
-                    r = r * 16.0 + d;
-                } else {
-                    e++; // 超出有效位数，忽略但计入指数
+        if (decPoint != '.') s = s.replace(decPoint, '.');
+        int exponent = Math.max(s.indexOf('p'), s.indexOf('P'));
+        if (exponent >= 0) {
+            char last = s.charAt(s.length() - 1);
+            if (last < '0' || last > '9') return null;
+            int start = exponent + 1;
+            if (s.charAt(start) == '+' || s.charAt(start) == '-') start++;
+            if (s.length() - start > 9) {
+                // lobject.c: lua_strx2number 用 int 累积指数。
+                int exp = 0;
+                for (int i = start; i < s.length(); i++) {
+                    int digit = s.charAt(i) - '0';
+                    if (digit < 0 || digit > 9) return null;
+                    exp = exp * 10 + digit;
                 }
-                if (hasdot) e--;
+                if (s.charAt(start - 1) == '-') exp = -exp;
+                s = s.substring(0, exponent + 1) + exp;
             }
-            i++;
         }
-        if (!hasDigit) return null;
-        e *= 4;  // 每个十六进制位是 2^4
-        if (i < s.length() && (s.charAt(i) == 'p' || s.charAt(i) == 'P')) {
-            i++;
-            boolean eneg = false;
-            if (i < s.length() && (s.charAt(i) == '-' || s.charAt(i) == '+')) {
-                eneg = s.charAt(i) == '-';
-                i++;
-            }
-            int exp1 = 0;
-            boolean any = false;
-            while (i < s.length()) {
-                int d = hexDigit(s.charAt(i));
-                if (d < 0 || d > 9) break;  // 十进制指数数字
-                exp1 = exp1 * 10 + d;
-                any = true;
-                i++;
-            }
-            if (!any) return null;
-            e += eneg ? -exp1 : exp1;
+        try {
+            return LuaFloat.valueOf(Double.parseDouble(exponent >= 0 ? s : s + "p0"));
+        } catch (NumberFormatException e) {
+            return null;
         }
-        if (i != s.length()) return null;
-        if (neg) r = -r;
-        return LuaFloat.valueOf(r * Math.pow(2.0, e));
     }
 
     private static int hexDigit(char c) {
@@ -1306,7 +1272,10 @@ public final class LuaString extends LuaValue {
         if (fast != null) return fast;
         String s = toJavaString();
         if (s.indexOf('\0') >= 0) return null;
-        s = s.trim();
+        int begin = 0, end = s.length();
+        while (begin < end && numberSpace(s.charAt(begin))) begin++;
+        while (end > begin && numberSpace(s.charAt(end - 1))) end--;
+        s = s.substring(begin, end);
         if (s.isEmpty()) return null;
         LuaInteger iv = tryParseInteger(s);
         if (iv != null) return iv;
@@ -1316,18 +1285,22 @@ public final class LuaString extends LuaValue {
 
     // 免分配十进制整数扫描；仅在明确是纯十进制整数且不溢出时返回值，其余返回 null 回落慢路径。
     // java-only
+    private static boolean numberSpace(int c) {
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    }
+
     private LuaInteger fastScanDecimalInt() {
         int i = 0, j = shrlen;
         // trim 首尾空白（排除 \0：含 \0 的输入交给慢路径判定，语义一致）。
         // String.trim 去除 <=0x20；这里额外排除 0x00，使含 \0 的输入必落慢路径。
         while (i < j) {
             int b = contents[i] & 0xFF;
-            if (b > 0 && b <= 0x20) i++;
+            if (numberSpace(b)) i++;
             else break;
         }
         while (j > i) {
             int b = contents[j - 1] & 0xFF;
-            if (b > 0 && b <= 0x20) j--;
+            if (numberSpace(b)) j--;
             else break;
         }
         if (i >= j) return null; // trim 后为空 -> 慢路径（返回 null，一致）
@@ -1358,26 +1331,25 @@ public final class LuaString extends LuaValue {
     private LuaNumber scannumberBase(String s, int base) {
         boolean neg = false;
         int i = 0;
-        while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        while (i < s.length() && numberSpace(s.charAt(i))) i++;
         if (i < s.length() && (s.charAt(i) == '-' || s.charAt(i) == '+')) {
             neg = s.charAt(i) == '-';
             i++;
         }
         if (i >= s.length()) return null;
-        if (base == 16 && i + 1 < s.length() && s.charAt(i) == '0' && (s.charAt(i + 1) == 'x' || s.charAt(i + 1) == 'X'))
-            i += 2;
         long v = 0;
         boolean any = false;
         for (; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (Character.isWhitespace(c)) break;
+            if (numberSpace(c)) break;
+            if (c > 127) return null;
             int d = digit((byte) c);
             if (d < 0 || d >= base) return null;
             v = v * base + d;
             any = true;
         }
         if (!any) return null;
-        while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        while (i < s.length() && numberSpace(s.charAt(i))) i++;
         if (i != s.length()) return null;
         return neg ? LuaInteger.valueOf(-v) : LuaInteger.valueOf(v);
     }

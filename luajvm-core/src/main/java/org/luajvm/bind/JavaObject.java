@@ -2,7 +2,9 @@
 package org.luajvm.bind;
 
 import org.luajvm.core.LuaErrors;
+import org.luajvm.core.Globals;
 import org.luajvm.core.LuaFunction;
+import org.luajvm.core.LuaGC;
 import org.luajvm.core.LuaString;
 import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaUserdata;
@@ -17,7 +19,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.Set;
 
 // java-only: 实例字段与方法经 get()/set() 访问
 public class JavaObject extends LuaUserdata {
@@ -25,34 +26,39 @@ public class JavaObject extends LuaUserdata {
     // Java 对象共享 metatable - VM 的 GETTABLE/GETFIELD 对非 table 走
     //   metamethod 路径（finishGet 不调用 Java 多态 get()），必须提供 __index/__newindex/__call
     //   转发到本类的 Java 方法。JavaCollection 已按此模式提供集合 metatable（见 JavaCollection.java）。
-    static final LuaTable javaMetatable;
-    private static final LuaFunction DEFAULT_JAVA_INDEX = new JavaIndexFn();
-    private static final LuaFunction DEFAULT_JAVA_NEWINDEX = new JavaNewIndexFn();
-    private static final LuaFunction DEFAULT_JAVA_CALL = new JavaCallFn();
     static final LuaValue CLASS = valueOf("class");
 
-    static {
-        javaMetatable = new LuaTable();
-        javaMetatable.setEntry(INDEX, DEFAULT_JAVA_INDEX);
-        javaMetatable.setEntry(NEWINDEX, DEFAULT_JAVA_NEWINDEX);
-        javaMetatable.setEntry(CALL, DEFAULT_JAVA_CALL);
+    static LuaTable newMetatable(boolean container) {
+        LuaTable t = new LuaTable();
+        t.setEntry(INDEX, new JavaIndexFn());
+        t.setEntry(NEWINDEX, new JavaNewIndexFn());
+        t.setEntry(CALL, new JavaCallFn());
+        if (container) {
+            t.setEntry(LEN, new JavaCollection.LenFunction());
+            t.setEntry(PAIRS, new JavaCollection.PairsFunction());
+        }
+        return t;
     }
 
     // ConcurrentHashMap：方法绑定会被主线程与后台执行区并发读写
     private final ConcurrentHashMap<LuaValue, LuaValue> methodCache = new ConcurrentHashMap<>();
     JavaClass javaClass;
-    // java-only: 本实例的 Lua 侧附加字段（userdata 上 t.x = v 的落点）。
-    //   按实例持有而非进程级 static registry：static 既是并发竞争点，
-    //   又对每个包装对象持永久强引用而泄漏。
-    //   包私有：JavaClass（类级附加字段的持有者）需读取。
-    Map<LuaValue, LuaValue> extraValues;
 
     public JavaObject(Object instance) {
         super(instance);
-        // java diff: 静态共享 javaMetatable 不经 setmetatable() 写入 this.metatable 字段，
-        //   避免 LuaUserdata.bindGlobals 的 metatable 传播把它绑定到某个 Globals：
-        //   javaMetatable 是进程级常量，不受任何 Globals 所有权约束，
-        //   由 getmetatable() 覆写返回即可（LuaVM finishGet 经元方法路径调用 getmetatable()）。
+        // java diff: 默认元表由所属 JavaLib 持有，实例字段仅保存显式元表。
+    }
+
+    @Override
+    protected Globals unboundOwner() {
+        return javaClass == null || javaClass == this ? null : javaClass.owner();
+    }
+
+    @Override
+    public LuaValue ipairsInitial() {
+        if (metatable != null || udatamem == null) return ZERO;
+        return JavaCollection.indexBase(this) == 0
+                && (udatamem instanceof List<?> || udatamem.getClass().isArray()) ? valueOf(-1) : ZERO;
     }
 
     // 覆写 tostring：返回 Java 对象内容（toJavaString()），而非基类的 NIL
@@ -76,28 +82,10 @@ public class JavaObject extends LuaUserdata {
         return this;
     }
 
-    @SuppressWarnings("rawtypes")
     @Override
     public Varargs next(LuaValue index) {
-        if (udatamem instanceof Map map) {
-            Set sets = map.keySet();
-            Object key = Coercion.toJava(index, Object.class);
-            for (Object set : sets) {
-                if (key == null || key.equals(set)) {
-                    return LuaValue.varargsOf(new LuaValue[]{Coercion.toLua(set), Coercion.toLua(map.get(set))});
-                }
-            }
-        } else if (udatamem instanceof List list) {
-            int idx = index.isnil() ? 0 : index.toint() + 1;
-            if (idx >= list.size())
-                return LuaValue.NIL;
-            return LuaValue.varargsOf(new LuaValue[]{Coercion.toLua(idx), Coercion.toLua(list.get(idx))});
-        } else if (udatamem instanceof Collection list) {
-            int idx = index.isnil() ? 0 : index.toint() + 1;
-            if (idx >= list.size())
-                return LuaValue.NIL;
-            return LuaValue.varargsOf(new LuaValue[]{Coercion.toLua(idx), Coercion.toLua(list.toArray()[idx])});
-        }
+        if (udatamem instanceof Map<?, ?> || udatamem instanceof Collection<?> || udatamem.getClass().isArray())
+            return JavaCollection.nextElement(this, index, 0);
         return super.next(index);
     }
 
@@ -105,7 +93,7 @@ public class JavaObject extends LuaUserdata {
         LuaValue m = getJavaMethod(LuaValue.valueOf(key));
         if (m instanceof JavaMethod.JavaOOMethod joom) {
             LuaValue[] vargs = new LuaValue[args.length];
-            for (int i = 0; i < args.length; i++) vargs[i] = Coercion.toLua(args[i]);
+            for (int i = 0; i < args.length; i++) vargs[i] = Coercion.toLua(owner(), args[i]);
             // JavaOOMethod 是 Java 实现的 LuaFunction，完整 Lua 帧是净开销
             if (InvokeSupport.FAST_CALL) {
                 return LuaCall.callJavaBinding(joom, LuaValue.varargsOf(vargs));
@@ -236,9 +224,9 @@ public class JavaObject extends LuaUserdata {
             if (m == null) {
                 String keyStr = key.toJavaString();
                 String setterName = keyStr;
-                if (Character.isLowerCase(setterName.charAt(0)))
+                if (!setterName.isEmpty() && Character.isLowerCase(setterName.charAt(0)))
                     setterName = Character.toUpperCase(setterName.charAt(0)) + setterName.substring(1);
-                m = javaClass.getMethod(Coercion.toLua("set" + setterName));
+                if (!setterName.isEmpty()) m = javaClass.getMethod(Coercion.toLua("set" + setterName));
             }
             if (m != null) {
                 if (type == null) {
@@ -267,11 +255,11 @@ public class JavaObject extends LuaUserdata {
         // 集合赋值：判定按类缓存，不按 key（同 get()）。
         if (javaClass.isCollectionAccess(udatamem)) {
             if (udatamem instanceof Map map) {
-                Coercion.toLua(map.put(Coercion.toJava(key, Object.class), Coercion.toJava(value, Object.class)));
+                map.put(Coercion.toJava(key, Object.class), Coercion.toJava(value, Object.class));
                 return;
             }
             if (udatamem instanceof List list) {
-                Coercion.toLua(list.set(key.checkint(), Coercion.toJava(value, Object.class)));
+                JavaCollection.setList(list, key, value, 0);
                 return;
             }
             if (udatamem instanceof LuaTable map) {
@@ -280,6 +268,15 @@ public class JavaObject extends LuaUserdata {
             }
         }
 
+        // java-only: 扩展属性的键和值均由 userdata 保活。
+        Globals globals = owner();
+        if (globals != null) {
+            LuaTable.bindValue(globals, this);
+            LuaTable.bindValue(globals, key);
+            LuaTable.bindValue(globals, value);
+            LuaGC.barrierback(globals, this, key);
+            LuaGC.barrierback(globals, this, value);
+        }
         if (extraValues == null) extraValues = new ConcurrentHashMap<>();
         extraValues.put(key, value);
     }
@@ -333,9 +330,9 @@ public class JavaObject extends LuaUserdata {
     private LuaValue collectionValue(LuaValue key) {
         if (!javaClass.isCollectionAccess(udatamem) || key.raweq(CLASS)) return null;
         if (udatamem instanceof Map<?, ?> map)
-            return Coercion.toLua(map.get(Coercion.toJava(key, Object.class)));
+            return Coercion.toLua(owner(), map.get(Coercion.toJava(key, Object.class)));
         if (udatamem instanceof List<?> list)
-            return Coercion.toLua(list.get(key.checkint()));
+            return JavaCollection.getList(owner(), list, key, 0);
         if (udatamem instanceof LuaTable map)
             return map.get(key);
         return null;
@@ -347,7 +344,8 @@ public class JavaObject extends LuaUserdata {
         if (m == null) {
             String keyStr = key.toJavaString();
             if (keyStr.equals("class"))
-                return Coercion.toLua(udatamem.getClass());
+                return Coercion.toLua(owner(), udatamem.getClass());
+            if (keyStr.isEmpty()) return null;
             String getterName = keyStr;
             if (Character.isLowerCase(getterName.charAt(0)))
                 getterName = Character.toUpperCase(getterName.charAt(0)) + getterName.substring(1);
@@ -377,7 +375,7 @@ public class JavaObject extends LuaUserdata {
         if (f == null) return null;
         AccessType.putIfAbsent(cache, key, cacheType);
         try {
-            LuaValue ret = Coercion.toLua(InvokeSupport.getField(f, udatamem));
+            LuaValue ret = Coercion.toLua(owner(), InvokeSupport.getField(f, udatamem));
             if (Modifier.isFinal(f.getModifiers()) && Modifier.isStatic(f.getModifiers())) {
                 javaClass.cachedStaticFinals.put(key, ret);
             }
@@ -430,6 +428,20 @@ public class JavaObject extends LuaUserdata {
         return super.len();
     }
 
+    private LuaTable localMetatable;
+
+    final LuaTable defaultMetatable(boolean collection) {
+        JavaLib lib = JavaLib.forGlobals(owner() != null ? owner() : LuaTable.runningGlobalsForGC());
+        boolean container = udatamem instanceof List<?> || udatamem instanceof Map<?, ?>;
+        if (lib != null) {
+            if (collection) return lib.collectionMetatable;
+            return container ? lib.containerMetatable : lib.objectMetatable;
+        }
+        if (localMetatable == null)
+            localMetatable = collection ? JavaCollection.newCollectionMetatable() : newMetatable(container);
+        return localMetatable;
+    }
+
     @Override
     public LuaValue getmetatable() {
         if (metatable != null)
@@ -438,8 +450,8 @@ public class JavaObject extends LuaUserdata {
             javaClass = JavaClass.forClass(owner(), udatamem.getClass());
         if (javaClass != null && javaClass.metatable != null)
             return javaClass.metatable;
-        // java diff: 返回进程级共享 javaMetatable（不写入 this.metatable，避免 bindGlobals 传播）
-        return javaMetatable;
+        // java diff: 默认元表与当前状态同寿。
+        return defaultMetatable(false);
     }
 
     /**
@@ -450,8 +462,7 @@ public class JavaObject extends LuaUserdata {
      */
     public final boolean hasDefaultJavaIndex() {
         // getmetatable() 会在首次访问时解析类级元表；不能仅检查 javaClass 是否已初始化。
-        return getmetatable() == javaMetatable
-                && javaMetatable.rawget(INDEX) == DEFAULT_JAVA_INDEX;
+        return getmetatable().rawget(INDEX) instanceof JavaIndexFn;
     }
 
     /**
@@ -459,8 +470,7 @@ public class JavaObject extends LuaUserdata {
      * Java 宿主优化：确认默认 __newindex 转发未被覆盖后才允许 VM 直接调用 set()。
      */
     public final boolean hasDefaultJavaNewIndex() {
-        return getmetatable() == javaMetatable
-                && javaMetatable.rawget(NEWINDEX) == DEFAULT_JAVA_NEWINDEX;
+        return getmetatable().rawget(NEWINDEX) instanceof JavaNewIndexFn;
     }
 
     /**
@@ -472,8 +482,7 @@ public class JavaObject extends LuaUserdata {
      * 改写后这一整层可以省掉，直接进 {@link #call}。见 {@link JavaCall#construct}。
      */
     public final boolean hasDefaultJavaCall() {
-        return getmetatable() == javaMetatable
-                && javaMetatable.rawget(CALL) == DEFAULT_JAVA_CALL;
+        return getmetatable().rawget(CALL) instanceof JavaCallFn;
     }
 
     public LuaValue metaTag(LuaValue tag) {

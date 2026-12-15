@@ -271,13 +271,13 @@ public final class FlatIFor {
             case Opcodes.OP_GEI -> {
                 if ((R[a] >= c) != (b != 0)) return 2;
             }
-            // l_isfalse：整数世界非零即真；TESTSET 命中 k 时把 B 槽复制到 A 槽
+            // lobject.h: l_isfalse — 整数均为真，TESTSET 命中 k 时复制 B 槽。
             case Opcodes.OP_TEST -> {
-                if ((R[a] != 0) != (b != 0)) return 2;
+                // java-only: 整数在 Lua 中恒为真。
+                if (b == 0) return 2;
             }
             case Opcodes.OP_TESTSET -> {
-                boolean cond = R[(int) c] != 0;
-                if (cond != (b != 0)) return 2;
+                if (b == 0) return 2;
                 R[a] = R[(int) c];
             }
             // 元方法回退标记在纯整数路径恒死（前置快路径成功即 pc++ 跳过）
@@ -362,7 +362,7 @@ public final class FlatIFor {
                 case Opcodes.OP_MOVE -> {
                     if (!checkDst(a, A)) return REJECTED;
                     markRead(b, A, liveIn, writtenMask);
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     regB[ni] = b;
@@ -372,7 +372,7 @@ public final class FlatIFor {
                 }
                 case Opcodes.OP_LOADI -> {
                     if (!checkDst(a, A)) return REJECTED;
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     kv[ni] = ((inst >>> 15) & 0x1FFFF) - 0xFFFF;
@@ -387,7 +387,7 @@ public final class FlatIFor {
                     if (c >= MAX_REG) return REJECTED;
                     markRead(b, A, liveIn, writtenMask);
                     markRead(c, A, liveIn, writtenMask);
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     regB[ni] = b;
@@ -402,7 +402,7 @@ public final class FlatIFor {
                      Opcodes.OP_SHRI, Opcodes.OP_SHLI -> {
                     if (!checkDst(a, A)) return REJECTED;
                     markRead(b, A, liveIn, writtenMask);
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     regB[ni] = b;
@@ -425,7 +425,7 @@ public final class FlatIFor {
                 case Opcodes.OP_UNM, Opcodes.OP_BNOT -> {
                     if (!checkDst(a, A)) return REJECTED;
                     markRead(b, A, liveIn, writtenMask);
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     regB[ni] = b;
@@ -488,7 +488,7 @@ public final class FlatIFor {
                     if (!checkDst(a, A)) return REJECTED;
                     if (b >= MAX_REG) return REJECTED;
                     markRead(b, A, liveIn, writtenMask);
-                    markWrite(a, liveIn, writtenMask);
+                    markWrite(a, A, liveIn, writtenMask);
                     ops[ni] = op;
                     regA[ni] = a;
                     regB[ni] = (inst >>> 15) & 1;
@@ -543,10 +543,11 @@ public final class FlatIFor {
         if (r < MAX_REG && !written[r] && r != A && r != A + 1 && r != A + 2) liveIn[r] = true;
     }
 
-    private static void markWrite(int r, boolean[] liveIn, boolean[] written) {
+    private static void markWrite(int r, int A, boolean[] liveIn, boolean[] written) {
         if (r < MAX_REG) {
             written[r] = true;
-            liveIn[r] = false;
+            // java-only: 条件写可能跳过，写回时保留循环外的原值。
+            if (r < A) liveIn[r] = true;
         }
     }
 

@@ -1,0 +1,3 @@
+<resources>
+    <string name="luajvm_adapter_error">适配器错误：%1$s</string>
+</resources>

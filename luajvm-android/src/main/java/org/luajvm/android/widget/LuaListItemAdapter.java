@@ -7,6 +7,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.luajvm.android.R;
 import org.luajvm.android.api.LuaContext;
 import com.google.android.material.listitem.ListItemLayout;
 import com.google.android.material.listitem.ListItemViewHolder;
@@ -71,7 +72,7 @@ public class LuaListItemAdapter extends RecyclerView.Adapter<LuaListItemAdapter.
             Context context = mContext != null ? mContext.getContext() : parent.getContext();
             ListItemLayout errorLayout = new ListItemLayout(context);
             MaterialTextView errorView = new MaterialTextView(context);
-            errorView.setText("Adapter Error: " + e.getMessage());
+            errorView.setText(errorView.getContext().getString(R.string.luajvm_adapter_error, e.getMessage()));
             errorView.setPadding(16, 16, 16, 16);
             errorView.setTextColor(0xFFFF0000);
             errorView.setDuplicateParentStateEnabled(true);

@@ -138,7 +138,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
         if (sInstance != null) sInstance.stopSelf();
     }
 
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     public static void requestProjection(@NonNull Activity activity, int requestCode) {
         MediaProjectionManager mgr = (MediaProjectionManager)
                 activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -289,9 +288,7 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
      * API 24+
      */
     public void toSplitScreen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN);
-        }
+        performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN);
     }
 
     private boolean act(@Nullable AccessibilityNodeInfo node, int action) {
@@ -370,7 +367,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     /**
      * 向上滚动
      */
-    @RequiresApi(Build.VERSION_CODES.M)
     public boolean scrollUp(AccessibilityNodeInfo node) {
         if (node == null) return false;
         return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId());
@@ -379,7 +375,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     /**
      * 向下滚动
      */
-    @RequiresApi(Build.VERSION_CODES.M)
     public boolean scrollDown(AccessibilityNodeInfo node) {
         if (node == null) return false;
         return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId());
@@ -390,7 +385,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     /**
      * 向左滚动
      */
-    @RequiresApi(Build.VERSION_CODES.M)
     public boolean scrollLeft(AccessibilityNodeInfo node) {
         if (node == null) return false;
         return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.getId());
@@ -399,7 +393,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     /**
      * 向右滚动
      */
-    @RequiresApi(Build.VERSION_CODES.M)
     public boolean scrollRight(AccessibilityNodeInfo node) {
         if (node == null) return false;
         return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.getId());
@@ -523,41 +516,33 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
         return new int[]{bounds.centerX(), bounds.centerY()};
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean tap(int x, int y) {
         return gesture(buildClick(x, y));
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean press(int x, int y) {
         return press(x, y, 500);
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean press(int x, int y, long duration) {
         return gesture(buildPress(x, y, duration));
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean swipe(int x1, int y1, int x2, int y2) {
         return swipe(x1, y1, x2, y2, 300);
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean swipe(int x1, int y1, int x2, int y2, long duration) {
         return gesture(buildSwipe(x1, y1, x2, y2, duration));
     }
 
     // ==================== 手势构建 ====================
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean swipe(@NonNull Path path, long duration) {
         return gesture(buildStroke(path, duration));
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean pinch(int cx, int cy, int startDist, int endDist, long duration) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
         int halfStart = startDist / 2;
         int halfEnd = endDist / 2;
 
@@ -579,24 +564,19 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
         return dispatchGesture(builder.build(), null, null);
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean gesture(@NonNull GestureDescription gesture) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
         return dispatchGesture(gesture, null, null);
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     public boolean gesture(@NonNull GestureDescription gesture,
                            @Nullable GestureResultCallback callback,
                            @Nullable Handler handler) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
         return dispatchGesture(gesture, callback, handler);
     }
 
     // ==================== 屏幕截图 ====================
 
     @NonNull
-    @RequiresApi(Build.VERSION_CODES.N)
     public GestureDescription buildClick(int x, int y) {
         Path path = new Path();
         path.moveTo(x, y);
@@ -604,7 +584,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     }
 
     @NonNull
-    @RequiresApi(Build.VERSION_CODES.N)
     public GestureDescription buildPress(int x, int y, long duration) {
         Path path = new Path();
         path.moveTo(x, y);
@@ -612,7 +591,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     }
 
     @NonNull
-    @RequiresApi(Build.VERSION_CODES.N)
     public GestureDescription buildSwipe(int x1, int y1, int x2, int y2, long duration) {
         Path path = new Path();
         path.moveTo(x1, y1);
@@ -621,7 +599,6 @@ public class LuaAccessibilityService extends AccessibilityService implements Lua
     }
 
     @NonNull
-    @RequiresApi(Build.VERSION_CODES.N)
     public GestureDescription buildStroke(@NonNull Path path, long duration) {
         GestureDescription.StrokeDescription stroke =
                 new GestureDescription.StrokeDescription(path, 0, duration);

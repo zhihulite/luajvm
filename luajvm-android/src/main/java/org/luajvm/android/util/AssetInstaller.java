@@ -19,12 +19,8 @@ import java.util.zip.ZipInputStream;
  * {@code Welcome.detectVersionChangeAndExtract} 共用。
  *
  * <p>destDir 是<b>安装区</b>（{@code getFilesDir}，即 {@code LuaApplication.getLocalDir}）：
- * 每次解压前整目录清空，内容完全由 APK 内 assets 决定。用户数据归
- * {@code getLuaExtDir}（外部存储），两者分离。
- *
- * <p>清空用 {@link LuaUtil#rmDir} 逐子项删除（保留 destDir 本身；rmDir 自带
- * setWritable，可清掉上次 Welcome 路径设置的只读 .dex）。是否给 .dex 加只读位由
- * 调用方策略决定。错误日志通道由调用方决定，本类只抛 {@link IOException}。
+ * 解压完成后整目录替换，用户数据归 {@code getLuaExtDir}。
+ * 同一进程的安装请求串行执行，失败时保留可恢复的上一份安装。
  */
 public final class AssetInstaller {
 
@@ -35,8 +31,7 @@ public final class AssetInstaller {
     }
 
     /**
-     * 清空 destDir 并把 APK 内 entryPrefix 前缀的条目解压进去。
-     * destDir 不存在且创建失败时静默返回。
+     * 先完整解压指定前缀，再切换安装目录。
      *
      * @return 被删除且未由 assets 重新写回的相对路径（安装区里的非 assets 产物）。
      *         调用方应告警：这些文件在升级时消失，属安装区语义，脚本要持久化
@@ -52,16 +47,69 @@ public final class AssetInstaller {
      * 按 APK 路径解压（{@link #extract(Context, String, File, boolean)} 的实现体）。
      * 与 Context 解耦使孤儿上报可在纯 JVM 下取证（Android stub 不能调 Context 方法）。
      */
-    static List<String> extract(String apkPath, String entryPrefix, File destDir,
-                                boolean markDexReadOnly) throws IOException {
-        Set<String> before = listRelativeFiles(destDir);
-        if (destDir.exists()) {
-            File[] children = destDir.listFiles();
-            if (children != null) for (File c : children) LuaUtil.rmDir(c);
-        }
-        if (!destDir.exists() && !destDir.mkdirs()) return List.of();
-
+    static synchronized List<String> extract(String apkPath, String entryPrefix, File destDir,
+                                             boolean markDexReadOnly) throws IOException {
+        File target = destDir.getAbsoluteFile();
+        File parent = target.getParentFile();
+        if (parent == null || (target.exists() && !target.isDirectory()))
+            throw new IOException("invalid installation directory " + target);
+        File previous = new File(parent, "." + target.getName() + ".luajvm-previous");
+        if (previous.exists() && !target.exists()) move(previous, target);
+        if (previous.exists() && !LuaUtil.luaEntryExists(new File(target, "main.lua")))
+            restoreMissing(previous, target);
+        Set<String> before = listRelativeFiles(target);
+        File staging = new File(parent, "." + target.getName() + ".luajvm-installing");
+        if (staging.exists() && !LuaUtil.rmDir(staging)) throw new IOException("cannot clear " + staging);
+        if (!staging.mkdirs()) throw new IOException("cannot create " + staging);
         Set<String> written = new LinkedHashSet<>();
+        try {
+            unpack(apkPath, entryPrefix, staging, markDexReadOnly, written);
+            if (written.isEmpty()) throw new IOException("missing APK entries for " + entryPrefix);
+            if (previous.exists() && !LuaUtil.rmDir(previous)) throw new IOException("cannot clear " + previous);
+            if (target.exists()) move(target, previous);
+            try {
+                move(staging, target);
+            } catch (IOException failure) {
+                if (previous.exists()) move(previous, target);
+                throw failure;
+            }
+        } finally {
+            if (staging.exists()) LuaUtil.rmDir(staging);
+        }
+        if (previous.exists()) LuaUtil.rmDir(previous);
+        List<String> orphans = new ArrayList<>();
+        for (String rel : before) {
+            if (written.contains(rel)) continue;
+            orphans.add(rel);
+            if (orphans.size() >= MAX_REPORTED_ORPHANS) break;
+        }
+        return orphans;
+    }
+
+    private static void move(File from, File to) throws IOException {
+        if (!from.renameTo(to)) throw new IOException("cannot move " + from + " to " + to);
+    }
+
+    // getFilesDir() 可在切换中断后重建目录。保留启动期间写入的文件，最后恢复入口。
+    private static void restoreMissing(File previous, File target) throws IOException {
+        File[] entries = previous.listFiles();
+        if (entries == null) throw new IOException("cannot read " + previous);
+        for (File entry : entries) {
+            if (entry.getName().equals("main.lua") || entry.getName().equals("main.luac")) continue;
+            File current = new File(target, entry.getName());
+            if (!current.exists()) move(entry, current);
+            else if (entry.isDirectory() && current.isDirectory()) restoreMissing(entry, current);
+        }
+        for (String name : new String[]{"main.lua", "main.luac"}) {
+            File entry = new File(previous, name);
+            File current = new File(target, name);
+            if (entry.exists() && !current.exists()) move(entry, current);
+        }
+    }
+
+    private static void unpack(String apkPath, String entryPrefix, File destDir,
+                               boolean markDexReadOnly, Set<String> written) throws IOException {
+        String root = destDir.getCanonicalPath() + File.separator;
         try (ZipInputStream zis = new ZipInputStream(new FileInputStream(apkPath))) {
             byte[] buffer = new byte[8192];
             ZipEntry entry;
@@ -70,28 +118,22 @@ public final class AssetInstaller {
                 if (entryName.startsWith(entryPrefix) && !entry.isDirectory()) {
                     String relativePath = entryName.substring(entryPrefix.length());
                     File targetFile = new File(destDir, relativePath);
+                    if (!targetFile.getCanonicalPath().startsWith(root))
+                        throw new IOException("invalid asset path " + relativePath);
                     File parentDir = targetFile.getParentFile();
-                    if (parentDir != null && !parentDir.exists()) parentDir.mkdirs();
+                    if (parentDir == null || (!parentDir.isDirectory() && !parentDir.mkdirs()))
+                        throw new IOException("cannot create " + parentDir);
                     try (FileOutputStream fos = new FileOutputStream(targetFile)) {
                         int len;
                         while ((len = zis.read(buffer)) > 0) fos.write(buffer, 0, len);
                     }
-                    if (markDexReadOnly && relativePath.endsWith(".dex")) {
-                        targetFile.setReadOnly();
-                    }
+                    if (markDexReadOnly && relativePath.endsWith(".dex") && !targetFile.setReadOnly())
+                        throw new IOException("cannot mark dex read-only " + relativePath);
                     written.add(relativePath);
                 }
                 zis.closeEntry();
             }
         }
-
-        List<String> orphans = new ArrayList<>();
-        for (String rel : before) {
-            if (written.contains(rel)) continue;
-            orphans.add(rel);
-            if (orphans.size() >= MAX_REPORTED_ORPHANS) break;
-        }
-        return orphans;
     }
 
     /** destDir 下所有文件的相对路径（'/' 分隔，与 zip 条目名同形）。 */

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace 'org.luajvm.android'
+    namespace = 'org.luajvm.android'
     compileSdk 37
     defaultConfig {
         minSdk 24

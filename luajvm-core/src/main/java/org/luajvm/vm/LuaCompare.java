@@ -70,10 +70,9 @@ public final class LuaCompare {
         if (a == null) a = LuaValue.NIL;  // java: 数组槽可能为 null
         if (b == null) b = LuaValue.NIL;
         if (a instanceof LuaInteger ai && b instanceof LuaInteger bi) return ai.v == bi.v;
-        // lvm.c: luaV_equalobj —— int/float 交叉直接 double 比较（cast_num(ivalue)==fltvalue）；
-        // 经 floatToInt 截断会在 2^63 一类巨值上与 C 分叉
-        if (a instanceof LuaInteger ai && b instanceof LuaFloat bf) return (double) ai.v == bf.v;
-        if (a instanceof LuaFloat af && b instanceof LuaInteger bi) return af.v == (double) bi.v;
+        // lvm.c: luaV_equalobj — 混合比较要求浮点数能精确表示为整数。
+        if (a instanceof LuaInteger ai && b instanceof LuaFloat bf) return intEqFloat(ai.v, bf.v);
+        if (a instanceof LuaFloat af && b instanceof LuaInteger bi) return floatEqInt(af.v, bi.v);
         if (a instanceof LuaNumber && b instanceof LuaNumber) return a.todouble() == b.todouble();
         if (a.type() != b.type()) return false;  // 数字交叉已处理，不同类型不触发 __eq
         if (a.raweq(b)) return true;

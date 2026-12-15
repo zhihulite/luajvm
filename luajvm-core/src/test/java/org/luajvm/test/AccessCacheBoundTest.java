@@ -1,11 +1,10 @@
-// java-only 门禁：JavaClass 的三张 accessTypeCache 不得随「任意键」无界增长。
+// java-only: JavaClass 的三张 accessTypeCache 不得随「任意键」无界增长。
 package org.luajvm.test;
 
 import org.luajvm.bind.Platform;
 import org.luajvm.core.Globals;
 
 import java.lang.reflect.Field;
-import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -101,10 +100,8 @@ public final class AccessCacheBoundTest {
 
     /** 三张 accessTypeCache 在全部 JavaClass 上的条目总数。 */
     private static int total(Globals g) throws Exception {
-        Object cache = field(g, "javaClassCache");
-        if (!(cache instanceof Map<?, ?> m)) return -1;
         int sum = 0;
-        for (Object jc : m.values()) {
+        for (Object jc : g.javaClassCache.values()) {
             sum += size(jc, "getAccessTypeCache")
                     + size(jc, "memberAccessTypeCache")
                     + size(jc, "setAccessTypeCache");
@@ -112,13 +109,8 @@ public final class AccessCacheBoundTest {
         return sum;
     }
 
-    private static int size(Object owner, String name) {
-        try {
-            Object v = field(owner, name);
-            return v instanceof HashMap<?, ?> hm ? hm.size() : 0;
-        } catch (Exception e) {
-            return 0;
-        }
+    private static int size(Object owner, String name) throws ReflectiveOperationException {
+        return ((Map<?, ?>) field(owner, name)).size();
     }
 
     private static void check(boolean ok, String what) {
@@ -126,7 +118,7 @@ public final class AccessCacheBoundTest {
         if (!ok) failures++;
     }
 
-    private static Object field(Object o, String n) throws Exception {
+    private static Object field(Object o, String n) throws ReflectiveOperationException {
         for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
             try {
                 Field f = c.getDeclaredField(n);

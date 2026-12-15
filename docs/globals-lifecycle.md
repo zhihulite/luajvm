@@ -42,7 +42,7 @@
 
 ## 并发同步策略
 不同 `Globals` 可由不同线程真并行，进程级共享结构必须自身线程安全。
-**全部避开 `synchronized`**（阻塞会 pin 虚拟线程的 carrier）：
+活动状态登记表的写入由独立锁串行化，单遍筛选弱引用并发布完整快照。读路径仅读一次快照引用。
 - `LuaString.shortStrings`：`volatile` 数组 + `ReentrantLock`（仅 miss）。读路径无锁
   （表 append-only，`resize` 先填满再一次性 volatile 发布）；写路径互斥——短串靠 `==`
   判等，重复对象破坏身份恒等。
@@ -132,8 +132,16 @@ try {
 | **丢弃状态时仍有协程处于 `suspended`** | **是** |
 | 不确定脚本是否留下挂起协程 | 是（幂等，多调无害）|
 
-Android 宿主的实践建议：在 `Activity.onDestroy` 的解引擎链路里统一调一次，
-不必逐个判断脚本行为。
+Android 的 `LuaEngine.destroy()` 先运行脚本 `onDestroy`，随后注销任务和代理宿主，
+调用 `Globals.close()`。每个引擎持有自己的 LuaJava 上下文，代理按创建时所在的引擎找宿主。
+
+`close()` 和 `invoke`、`execute`、`runGuarded` 共用可重入执行锁。外部线程关闭时会等待
+当前执行区退出，耗时取决于脚本。关闭后取得锁的调用抛出 `LuaError("Globals is closed")`，
+重复关闭直接返回。宿主线程等待协程时收到中断，完成本次交接后仍保留中断标记。
+
+Java 构造器产生的临时包装从声明类取得状态，进入 Lua 表、写入扩展属性、用户槽或元表时
+登记到该状态的 GC。扩展属性和 `debug.getuservalue` 各自独立。类包装及类型元表随状态
+保活，实例属性的键和值在标记阶段一起遍历，清空属性后值可由 Lua GC 回收。
 
 ## 实测数据
 

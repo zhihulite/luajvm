@@ -89,13 +89,14 @@ public final class LuaScheduler {
      */
     public <T> Future<?> runOnIoDirect(Producer<T> background, Consumer<T> callback) {
         return mIoPool.submit(() -> {
+            T result;
             try {
-                T result = background.produce();
-                callback.accept(result);
+                result = background.produce();
             } catch (Exception e) {
                 LuaConfig.logError("LuaScheduler.IO", e);
-                callback.accept(null);
+                result = null;
             }
+            callback.accept(result);
         });
     }
 

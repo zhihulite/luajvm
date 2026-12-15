@@ -79,7 +79,7 @@ public class TableLib extends LuaFunction {
             return geti(t, (int) idx);
         }
         if (t instanceof LuaTable table) {
-            LuaValue v = table.getInt((int) idx);
+            LuaValue v = table.getInt(idx);
             if (!v.isnil() || indexMetamethod(table) == null) return v;
         }
         return LuaIndex.finishGeti(t, idx);
@@ -163,13 +163,14 @@ public class TableLib extends LuaFunction {
     static class ConcatFn extends LuaFunction {
         public Varargs call(Varargs args) {
             LuaValue t = checktab(args, 1, TAB_R | TAB_L);
+            long len = luaLLen(t);
             LuaString sepStr = args.arg(2).isnil() ? LuaString.newStr("") : LuaErrors.checkStr(args, 2);
             byte[] sep = sepStr.contents;
             int sepOff = 0;
             int sepLen = sepStr.shrlen;
             long i = args.optlong(3, 1);
 
-            long last = args.arg(4).isnil() ? luaLLen(t) : LuaErrors.checkLong(args, 4);
+            long last = args.arg(4).isnil() ? len : LuaErrors.checkLong(args, 4);
             LuaBuffer buffer = new LuaBuffer(ownerGlobals);
             try {
 
@@ -454,6 +455,12 @@ public class TableLib extends LuaFunction {
                 }
             }
             int count = (int) n;
+            // java diff: 带 __index 的读取可扩容栈，先依次取值再复制结果。
+            if (t.getmetatable() != null) {
+                LuaValue[] values = new LuaValue[count];
+                for (int k = 0; k < count; k++) values[k] = geti(t, i + k);
+                return LuaValue.varargsOf(values);
+            }
             return new TableRangeVarargs(t, i, count);
         }
 
@@ -465,13 +472,18 @@ public class TableLib extends LuaFunction {
             if (narg < 1) return -1;
             LuaValue t = L.stack[func + 1];
             if (t == null) return -1;
+            if (!t.istable()) {
+                LuaValue mt = t.getmetatable();
+                if (mt == null || mt.rawget(LuaValue.INDEX).isnil() || mt.rawget(LuaValue.LEN).isnil())
+                    return -1;
+            }
             long i;
             if (narg >= 2) {
                 LuaValue v2 = L.stack[func + 2];
                 if (v2 == null) return -1;
                 if (v2.isnil()) {
                     i = 1;
-                } else if (v2.isNumberTag()) {
+                } else if (v2.isinteger()) {
                     i = v2.tolong();
                 } else {
                     return -1;
@@ -480,20 +492,10 @@ public class TableLib extends LuaFunction {
                 i = 1;
             }
             int savedTop = L.top;
-            long j;
-            if (narg >= 3) {
-                LuaValue v3 = L.stack[func + 3];
-                if (v3 == null) return -1;
-                if (v3.isnil()) {
-                    j = luaLLen(t);
-                } else if (v3.isNumberTag()) {
-                    j = v3.tolong();
-                } else {
-                    return -1;
-                }
-            } else {
-                j = luaLLen(t);
-            }
+            LuaValue last = narg >= 3 ? L.stack[func + 3] : LuaValue.NIL;
+            if (last == null || (!last.isnil() && !last.isinteger())) return -1;
+            long length = luaLLen(t);
+            long j = last.isnil() ? length : last.tolong();
             if (i > j) return 0;
             long n;
             try {
@@ -513,7 +515,8 @@ public class TableLib extends LuaFunction {
                 // java diff: geti 内部（__index 元方法）以 L.top 为工作区起点，不先推进 L.top
                 //   会覆盖 savedTop 处已写结果区，unpack 带 __index 时结果错乱（sort.lua:83）
                 L.top = savedTop + k;
-                L.stack[savedTop + k] = geti(t, i + k);
+                LuaValue value = geti(t, i + k);
+                L.stack[savedTop + k] = value;
             }
             L.top = savedTop + count;
             return count;
@@ -563,19 +566,19 @@ public class TableLib extends LuaFunction {
     static class MoveFn extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            LuaValue t = checktab(args, 1, TAB_R);
             long f = LuaErrors.checkLong(args, 2);
             long e = LuaErrors.checkLong(args, 3);
             long t_idx = LuaErrors.checkLong(args, 4);
-            LuaValue tt = args.arg(5).isnil() ? t : checktab(args, 5, TAB_W);
+            LuaValue t = checktab(args, 1, TAB_R);
+            LuaValue tt = checktab(args, args.arg(5).isnil() ? 1 : 5, TAB_W);
             if (e >= f) {
                 if (!(f > 0 || e < Long.MAX_VALUE + f))
                     LuaErrors.argError(3, "too many elements to move");
                 long n = e - f + 1;
                 if (!(t_idx <= Long.MAX_VALUE - n + 1))
                     LuaErrors.argError(4, "destination wrap around");
-                boolean sameTable = (tt == t);
-                boolean forward = (t_idx > e) || (t_idx <= f) || !sameTable;
+                boolean forward = t_idx > e || t_idx <= f
+                        || !LuaCompare.equalObj(ownerGlobals.running, t, tt);
                 if (forward) {
                     for (long i = 0; i < n; i++)
                         seti(tt, t_idx + i, geti(t, f + i));
@@ -599,7 +602,7 @@ public class TableLib extends LuaFunction {
             if (tv == null || fv == null || ev == null || iv == null) return -1;
             if (!(tv instanceof LuaTable t) || t.getmetatable() != null) return -1;
             // 仅真数值类型走快路径（数字字符串回落 call 路径由 checklong 强转）
-            if (!fv.isNumberTag() || !ev.isNumberTag() || !iv.isNumberTag()) return -1;
+            if (!fv.isinteger() || !ev.isinteger() || !iv.isinteger()) return -1;
             LuaTable tt = t;
             if (narg >= 5) {
                 LuaValue ttv = L.stack[func + 5];
@@ -622,7 +625,8 @@ public class TableLib extends LuaFunction {
             // 索引须在 int 范围内，否则回落 call 路径用 long 重载 seti/geti
             if (f < Integer.MIN_VALUE || f > Integer.MAX_VALUE ||
                     e < Integer.MIN_VALUE || e > Integer.MAX_VALUE ||
-                    t_idx < Integer.MIN_VALUE || t_idx > Integer.MAX_VALUE) return -1;
+                    t_idx < Integer.MIN_VALUE || n > Integer.MAX_VALUE ||
+                    t_idx > Integer.MAX_VALUE - n + 1) return -1;
             boolean sameTable = (tt == t);
             boolean forward = (t_idx > e) || (t_idx <= f) || !sameTable;
             int fi = (int) f, ei = (int) e, ti = (int) t_idx;
@@ -665,7 +669,7 @@ public class TableLib extends LuaFunction {
         public int callOnStack(LuaThread L, int func, int narg) {
             if (narg < 1) return -1;
             LuaValue tv = L.stack[func + 1];
-            if (tv == null || !(tv instanceof LuaTable t)) return -1;
+            if (!(tv instanceof LuaTable t) || t.getmetatable() != null) return -1;
             long size = luaLLen(t);
             long pos;
             if (narg >= 2) {

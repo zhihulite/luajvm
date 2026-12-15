@@ -3,6 +3,7 @@
 Lua 5.5.1 C 源码的**纯 Java 移植**，同时可用于 JVM 与 Android。
 
 - 逐文件逐函数对齐官方 Lua 5.5.1，基线为 [github.com/lua/lua](https://github.com/lua/lua) 的 [`7579fc9d`](https://github.com/lua/lua/commit/7579fc9d)
+- 同步上游对 NaN 数值循环、负零减法和尾调用 `extraargs` 的修复，复测方法见 [docs/GATES.md](docs/GATES.md)。
 - 纯 Java、Java 21 LTS；引擎（`luajvm-core`）无运行时字节码生成、无 JNI C 后端、无 GraalVM native image（Android 平台层的 `luajava.override` 经 dexmaker 生成 dex 代理类）
 - 协程兼容 ART/Dalvik
 - 官方测试套件全部通过（`final OK !!!`），另有 Java API 合约、内存泄漏、分层依赖等门禁
@@ -25,6 +26,13 @@ dependencyResolutionManagement {
         }
         google()
         mavenCentral()
+        maven {
+            url = 'https://jitpack.io'
+            content {
+                includeModule 'com.github.Baseflow', 'PhotoView'
+                includeModule 'com.github.zhihulite', 'material-components-android'
+            }
+        }
     }
 }
 ```
@@ -37,7 +45,7 @@ Android 工程：
 
 ```groovy
 dependencies {
-    // AAR 已经 api 依赖了 luajvm-core，不用再单独声明 core
+    // AAR 经 api 传递引入 luajvm-core-android
     implementation 'io.github.zhihulite:luajvm-android:VERSION'
 }
 ```
@@ -48,23 +56,12 @@ dependencies {
 implementation 'io.github.zhihulite:luajvm-core:VERSION'
 ```
 
-其中 `VERSION` 是本分支的发布版本号（当前为 `1.0.0`）。
+其中 `VERSION` 是本分支的发布版本号（当前为 `1.0.2`）。
 
-### 用 luajvm-android 必须额外放行定制 material
+### Android 传递依赖
 
-`luajvm-android` 依赖了 `com.google.android.material:material:VERSION`（当前为 `1.14.0`），**这是定制版**。如果不用本仓库的 material 而换回官方版本，会丢失预测性返回动画支持和相关的性能优化。
-
-要确保用的是定制版，需要在 `content { }` 里放行：
-
-```groovy
-content {
-    includeGroup 'io.github.zhihulite'
-    // 只拦 material 这一个模块，其余 com.google.* 仍走 google()
-    includeModule 'com.google.android.material', 'material'
-}
-```
-
-用 `includeModule` 而不是 `includeGroup 'com.google.android.material'`：后者会把该组下所有模块都拦到本仓库，但本仓库只有 `material` 一个，其余的（如 `material-icons`）会解析失败。
+`luajvm-android` 通过 JitPack 引入定制版 `com.github.zhihulite:material-components-android:1.14.0`
+及 PhotoView。宿主需要在仓库配置中放行这两个模块。
 
 定制版的源码和改动见 [zhihulite/material-components-android](https://github.com/zhihulite/material-components-android)。
 

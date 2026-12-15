@@ -525,9 +525,7 @@ public class LuaActivity extends AppCompatActivity implements LuaHost, ActivityD
         intent.addCategory("android.intent.category.DEFAULT");
         intent.setClassName(getPackageName(), this.getClass().getName());
         intent.setData(Uri.parse(text));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             var shortcutManager = getSystemService(ShortcutManager.class);

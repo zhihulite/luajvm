@@ -5,6 +5,7 @@ import org.luajvm.android.api.LuaContext;
 import org.luajvm.android.runtime.LuaConfig;
 import org.luajvm.bind.Coercion;
 import org.luajvm.core.LuaError;
+import org.luajvm.core.Globals;
 import org.luajvm.core.LuaErrors;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
@@ -30,7 +31,28 @@ public class LuaInterfaceProxy {
                 throw LuaErrors.errorObject("not an interface: " + iface.getName());
             }
         }
-        return Proxy.newProxyInstance(ifaces[0].getClassLoader(), ifaces, new Handler(handler, ctx));
+        if (ifaces.length == 0) throw LuaErrors.errorObject("no interfaces");
+        for (Class<?> iface : ifaces) {
+            ClassLoader loader = iface.getClassLoader();
+            if (canLoadAll(loader, ifaces))
+                return Proxy.newProxyInstance(loader, ifaces, new Handler(handler, ctx));
+        }
+        ClassLoader host = ctx != null && ctx.getContext() != null
+                ? ctx.getContext().getClassLoader() : LuaInterfaceProxy.class.getClassLoader();
+        if (canLoadAll(host, ifaces))
+            return Proxy.newProxyInstance(host, ifaces, new Handler(handler, ctx));
+        throw LuaErrors.errorObject("no class loader can resolve all proxy interfaces");
+    }
+
+    private static boolean canLoadAll(ClassLoader loader, Class<?>[] ifaces) {
+        for (Class<?> iface : ifaces) {
+            try {
+                if (Class.forName(iface.getName(), false, loader) != iface) return false;
+            } catch (ClassNotFoundException e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -88,6 +110,8 @@ public class LuaInterfaceProxy {
             }
 
             boolean isVarArgs = method.isVarArgs();
+            Globals owner = LuaValue.ownerOf(func);
+            if (owner == null) owner = LuaValue.ownerOf(luaObject);
             int fixedCount = args != null ? args.length : 0;
             LuaValue[] luaArgs;
 
@@ -97,21 +121,24 @@ public class LuaInterfaceProxy {
                 int varArgCount = varArg != null ? Array.getLength(varArg) : 0;
                 luaArgs = new LuaValue[fixedCount + varArgCount];
                 for (int i = 0; i < fixedCount; i++) {
-                    luaArgs[i] = Coercion.toLua(args[i]);
+                    luaArgs[i] = Coercion.toLua(owner, args[i]);
                 }
                 for (int i = 0; i < varArgCount; i++) {
-                    luaArgs[i + fixedCount] = Coercion.toLua(Array.get(varArg, i));
+                    luaArgs[i + fixedCount] = Coercion.toLua(owner, Array.get(varArg, i));
                 }
             } else {
                 luaArgs = new LuaValue[fixedCount];
                 for (int i = 0; i < fixedCount; i++) {
-                    luaArgs[i] = Coercion.toLua(args[i]);
+                    luaArgs[i] = Coercion.toLua(owner, args[i]);
                 }
             }
 
             try {
                 LuaValue result = LuaCall.invoke(func, Varargs.of(luaArgs)).arg1();
-                return Coercion.toJava(result, method.getReturnType());
+                Class<?> type = method.getReturnType();
+                if (type == void.class) return null;
+                Object converted = Coercion.toJava(result, type);
+                return converted == null ? zeroValueFor(type) : converted;
             } catch (Exception e) {
                 // 回传 onError（LuaError 的 Lua 栈快照由 LuaLog 拼 traceback，方法名
                 //   上下文经 title 传递），返回类型零值；不上抛给 CrashHandler 闪退。

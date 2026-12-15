@@ -1,5 +1,5 @@
 // ref: ldump.c / lundump.c
-// diff: OutputStream/InputStream 替代 ZIO, ArrayList 替代 luaM_reallocvector, RuntimeException 替代 longjmp
+// diff: 字节流与数组替代 ZIO，HashMap 和 ArrayList 分别索引写出和读入的字符串。
 package org.luajvm.vm;
 import org.luajvm.core.LuaFloat;
 import org.luajvm.core.LuaError;
@@ -11,6 +11,7 @@ import org.luajvm.core.Prototype;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 public final class LuaChunk {
@@ -118,7 +119,8 @@ public final class LuaChunk {
     private static final class DumpState {
         final ByteArrayOutputStream out;
         final boolean strip;
-        final List<LuaString> savedStrings = new ArrayList<>();
+        // ldump.c: DumpState.h
+        final HashMap<LuaString, Integer> stringIndices = new HashMap<>();
         int offset;
 
         DumpState(ByteArrayOutputStream out, boolean strip, int initialOffset) {
@@ -184,23 +186,19 @@ public final class LuaChunk {
             dumpVarint(cx);
         }
 
-        // ldump.c: luaU_dumpString
-        // java diff: C 用 S->h 哈希表（luaH_getstr）查已写过的串；Java 用 ArrayList 顺序
-        //   raweq 扫描（O(n^2)），语义等价（内容相等即复用），仅大常量池 dump 变慢；
-        //   dump 不在任何热路径上（luac 与 string.dump）。
+        // ldump.c: dumpString
+        // java diff: HashMap 按 LuaString 字节相等性查找，所有子原型共用从 1 起的编号。
         void dumpString(LuaString s) {
             if (s == null) {
                 dumpVarint(0);
                 dumpVarint(0);
                 return;
             }
-            // 检查已保存字符串
-            for (int i = 0; i < savedStrings.size(); i++) {
-                if (savedStrings.get(i).raweq(s)) {
-                    dumpVarint(0);
-                    dumpVarint(i + 1);
-                    return;
-                }
+            Integer index = stringIndices.get(s);
+            if (index != null) {
+                dumpVarint(0);
+                dumpVarint(index);
+                return;
             }
             byte[] bytes = s.bytes();
             if (DEBUG) {
@@ -209,7 +207,7 @@ public final class LuaChunk {
             dumpSize(bytes.length + 1);
             dumpBlock(bytes);
             dumpByte(0);
-            savedStrings.add(s);
+            stringIndices.put(s, stringIndices.size() + 1);
         }
 
         // ldump.c: luaU_dumpAlign
@@ -437,7 +435,7 @@ public final class LuaChunk {
             else return cx >>> 1;
         }
 
-        // LoadString
+        // lundump.c: loadString
         LuaString loadString() {
             long size = loadSize();
             if (DEBUG) {
@@ -449,7 +447,7 @@ public final class LuaChunk {
                     System.err.println("    loadString: saved idx=" + idx);
                 }
                 if (idx == 0) return null;
-                if (idx - 1 < savedStrings.size()) return savedStrings.get((int) (idx - 1));
+                if (idx > 0 && idx <= savedStrings.size()) return savedStrings.get((int) idx - 1);
                 error("invalid string index");
                 return null;
             }

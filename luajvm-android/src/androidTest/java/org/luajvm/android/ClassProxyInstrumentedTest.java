@@ -6,18 +6,22 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.content.Context;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.luajvm.android.proxy.LuaClassProxy;
+import org.luajvm.android.proxy.LuaInterfaceProxy;
 import org.luajvm.bind.Coercion;
+import org.luajvm.core.Globals;
 import org.luajvm.core.LuaError;
 import org.luajvm.core.LuaFunction;
 import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
+import org.luajvm.vm.LuaPlatform;
 
 /**
  * luajava.override 的仪器化测试：dexmaker 的 ProxyBuilder 生成 dex 后经 DexClassLoader
@@ -29,6 +33,105 @@ import org.luajvm.core.Varargs;
  */
 @RunWith(AndroidJUnit4.class)
 public class ClassProxyInstrumentedTest {
+
+    public static class ContextTarget {
+        final Context context;
+
+        public ContextTarget(Context context) {
+            this.context = context;
+        }
+    }
+
+    public static class Parent {
+        public int first(int value) {
+            return value + 1;
+        }
+    }
+
+    public static class Child extends Parent {
+        public int second() {
+            return 8;
+        }
+    }
+
+    public static class DynamicChild extends Parent {}
+
+    @Test
+    public void handlerAddedAfterCreationCallsSuperExactlyOnce() {
+        Globals g = LuaPlatform.standardGlobals();
+        try {
+            g.execute("methods = {} calls = 0");
+            DynamicChild child = (DynamicChild) override(DynamicChild.class, g.get("methods").checktable());
+            g.execute("""
+                    function methods.first(super, n)
+                        calls = calls + 1
+                        if calls > 1 then return -99 end
+                        return super("first", n) + 10
+                    end
+                    """);
+            assertEquals(13, child.first(2));
+            assertEquals(1, g.get("calls").toint());
+        } finally {
+            g.close();
+        }
+    }
+
+    public interface AppListener {
+        int status();
+    }
+
+    @Test
+    public void applicationContextReachesConstructor() {
+        ContextTarget proxy = (ContextTarget) override(ContextTarget.class, new LuaTable());
+        assertNotNull(proxy.context);
+        assertEquals(LuaApplication.getInstance(), proxy.context);
+    }
+
+    @Test
+    public void superMethodsSpanHierarchyInBothOrders() {
+        Globals g = LuaPlatform.standardGlobals();
+        try {
+            LuaTable handlers = LuaPlatform.execute(g, """
+                    return {
+                      first = function(super, n) return super.first(n) + 10 end,
+                      second = function(super) return super.second() + 20 end
+                    }
+                    """).arg1().checktable();
+            Child child = (Child) override(Child.class, handlers);
+            assertEquals(13, child.first(2));
+            assertEquals(28, child.second());
+            Child reverse = (Child) override(Child.class, handlers);
+            assertEquals(28, reverse.second());
+            assertEquals(15, reverse.first(4));
+        } finally {
+            g.close();
+        }
+    }
+
+    @Test
+    public void superDispatchReceivesNameAndArguments() {
+        Globals g = LuaPlatform.standardGlobals();
+        try {
+            LuaTable methods = LuaPlatform.execute(g,
+                    "return {first=function(s, n) return s('first', n) + 3 end}").arg1().checktable();
+            Parent proxy = (Parent) override(Parent.class, methods);
+            assertEquals(8, proxy.first(4));
+        } finally {
+            g.close();
+        }
+    }
+
+    @Test
+    public void mixedInterfaceLoadersWorkInBothOrders() {
+        LuaTable methods = handlerTable("status", LuaValue.valueOf(23));
+        for (Class<?>[] order : new Class<?>[][] {
+                {Runnable.class, AppListener.class}, {AppListener.class, Runnable.class}
+        }) {
+            Object proxy = LuaInterfaceProxy.create(order, methods, null);
+            assertTrue(proxy instanceof Runnable);
+            assertEquals(23, ((AppListener) proxy).status());
+        }
+    }
 
     // ==================== 目标类（一个用例一个，勿复用） ====================
 

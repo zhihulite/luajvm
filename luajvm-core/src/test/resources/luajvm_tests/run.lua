@@ -23,6 +23,8 @@ local tests = {
   "finalizer_alloc_gc.lua",
   "format_align.lua",
   "lvm_align.lua",
+  "lua55_fixes.lua",
+  "boundary_align.lua",
   "pattern_align.lua",
   "gc_align.lua",
   "table_align.lua",

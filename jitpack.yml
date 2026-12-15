@@ -2,4 +2,4 @@ jdk:
   - openjdk21
 before_install: 'source ~/.sdkman/bin/sdkman-init.sh; sdk install java 21.0.2-open < /dev/null; sdk use java 21.0.2-open'
 install:
-  - ./gradlew clean publishToMavenLocal -x test
+  - sh ./gradlew clean publishToMavenLocal -x test

@@ -204,13 +204,21 @@ public class IoLib extends LuaFunction {
 
     // liolib.c: f_seek
     static final class f_seek extends LuaFunction {
+        // liolib.c: l_seeknum
+        // java diff: RandomAccessFile 默认 64 位，-Dluajvm.seekbits=32 对齐 32 位 long 的构建。
+        private static final boolean NARROW_OFFSET = Integer.getInteger("luajvm.seekbits", 64) == 32;
+
         @Override
         public Varargs call(Varargs args) {
             try {
                 IoFile.IoFileHandle fh = checkHandle(args.arg1(), 1, args);
                 String whence = args.optJavaString(2, "cur");
-                int offset = args.optint(3, 0);
+                long offset = LuaErrors.optLong(args, 3, 0);
+                if (NARROW_OFFSET && offset != (int) offset)
+                    return LuaErrors.argError(3, "not an integer in proper range");
                 return fh.seek(whence, offset);
+            } catch (LuaError e) {
+                throw e;
             } catch (Exception e) {
                 return LuaErrors.error(e.getMessage());
             }

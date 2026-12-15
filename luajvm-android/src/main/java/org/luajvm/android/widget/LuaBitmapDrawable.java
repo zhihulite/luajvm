@@ -15,6 +15,7 @@ import org.luajvm.android.runtime.LuaConfig;
 import org.luajvm.android.util.LuaBitmap;
 import org.luajvm.android.api.LuaGcable;
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.RequestManager;
 import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.transition.Transition;
 
@@ -36,7 +37,9 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
 
     private int mScaleType = FIT_XY;
     private int mFillColor;
-    private boolean mIsGced;
+    private volatile boolean mIsGced;
+    private RequestManager mRequestManager;
+    private CustomTarget<Drawable> mTarget;
     private final Rect mDestRect = new Rect();
 
     // ==================== 构造方法 ====================
@@ -93,32 +96,32 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
             return;
         }
 
-        Glide.with(mContext)
-                .load(LuaBitmap.toGlideModel(path))
-                .into(new CustomTarget<Drawable>() {
-                    @Override
-                    public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
-                        mRealDrawable = resource;
-                        invalidateSelf();
-                    }
+        mRequestManager = Glide.with(mContext);
+        mTarget = new CustomTarget<Drawable>() {
+            @Override
+            public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
+                if (mIsGced) return;
+                mRealDrawable = resource;
+                invalidateSelf();
+            }
 
-                    @Override
-                    public void onLoadFailed(@Nullable Drawable errorDrawable) {
-                        // 兜底：Glide 失败的图仍可能是没带 .9 后缀的九宫格图。
-                        //   NineBitmapDrawable 用 BitmapFactory 解本地文件、不经 Glide
-                        //   （主线程调 submit().get() 必抛背景线程断言），此路真的可能成功。
-                        if (!tryNinePatch(path)) {
-                            mRealDrawable = errorDrawable != null ? errorDrawable : mErrorDrawable;
-                            invalidateSelf();
-                        }
-                    }
+            @Override
+            public void onLoadFailed(@Nullable Drawable errorDrawable) {
+                if (mIsGced) return;
+                // 缺少 .9 后缀的本地九宫格仍可用 BitmapFactory 解析。
+                if (!tryNinePatch(path)) {
+                    mRealDrawable = errorDrawable != null ? errorDrawable : mErrorDrawable;
+                    invalidateSelf();
+                }
+            }
 
-                    @Override
-                    public void onLoadCleared(@Nullable Drawable placeholder) {
-                        mRealDrawable = null;
-                        invalidateSelf();
-                    }
-                });
+            @Override
+            public void onLoadCleared(@Nullable Drawable placeholder) {
+                mRealDrawable = null;
+                invalidateSelf();
+            }
+        };
+        mRequestManager.load(LuaBitmap.toGlideModel(path)).into(mTarget);
     }
 
     /** 文件名是否是 {@code *.9.png} 形态（大小写不敏感）。 */
@@ -159,11 +162,17 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
 
     @Override
     public void draw(@NonNull Canvas canvas) {
-        if (mFillColor != 0) canvas.drawColor(mFillColor);
-
-        if (mRealDrawable != null) {
-            mRealDrawable.setBounds(calculateDestRect());
-            mRealDrawable.draw(canvas);
+        if (mIsGced || getBounds().isEmpty()) return;
+        int saved = canvas.save();
+        try {
+            canvas.clipRect(getBounds());
+            if (mFillColor != 0) canvas.drawColor(mFillColor);
+            if (mRealDrawable != null) {
+                mRealDrawable.setBounds(calculateDestRect());
+                mRealDrawable.draw(canvas);
+            }
+        } finally {
+            canvas.restoreToCount(saved);
         }
     }
 
@@ -196,8 +205,11 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
                 width = (int) (width * scale);
                 height = (int) (height * scale);
             }
-            // FIT_START/FIT_CENTER/FIT_END 按小边等比缩放（对齐差异见下方 left/top 处理）；
-            //   CENTER_CROP 暂未实现，走同一路径
+            case CENTER_CROP -> {
+                float scale = Math.max((float) bounds.width() / width, (float) bounds.height() / height);
+                width = Math.round(width * scale);
+                height = Math.round(height * scale);
+            }
             default -> {
                 float scale = Math.min(
                         (float) bounds.width() / width,
@@ -210,7 +222,8 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
 
         int left = bounds.left;
         int top = bounds.top;
-        if (mScaleType == CENTER || mScaleType == CENTER_INSIDE || mScaleType == FIT_CENTER) {
+        if (mScaleType == CENTER || mScaleType == CENTER_INSIDE || mScaleType == FIT_CENTER
+                || mScaleType == CENTER_CROP) {
             left += (bounds.width() - width) / 2;
             top += (bounds.height() - height) / 2;
         } else if (mScaleType == FIT_END) {
@@ -287,12 +300,17 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
 
     @Override
     public void gc() {
+        mIsGced = true;
+        if (mTarget != null) {
+            mRequestManager.clear(mTarget);
+            mTarget = null;
+            mRequestManager = null;
+        }
         if (mNineBitmapDrawable != null) {
             mNineBitmapDrawable.gc();
             mNineBitmapDrawable = null;
         }
         mRealDrawable = null;
-        mIsGced = true;
     }
 
     @Override

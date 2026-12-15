@@ -84,8 +84,8 @@ public class DebugLib extends LuaFunction implements DebugTracer {
     static class DbGetMetatableFn extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            LuaValue arg = args.arg1();
-            LuaValue mt = arg.getmetatable();
+            LuaValue arg = args.checkvalue(1);
+            LuaValue mt = BaseLib.metatableOf(ownerGlobals, arg);
             return mt == null ? LuaValue.NIL : mt;
         }
     }
@@ -94,10 +94,12 @@ public class DebugLib extends LuaFunction implements DebugTracer {
     static class DbSetMetatableFn extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            LuaValue a = args.arg1();
-            LuaValue b = args.arg(2);
+            LuaValue a = args.checkvalue(1);
+            LuaValue b = args.checkvalue(2);
             LuaValue mt = b.isnil() ? null : b.checktable();
-            return a.setmetatable(mt);
+            if (a.istable() || a.isuserdata() || ownerGlobals == null) return a.setmetatable(mt);
+            ownerGlobals.setTypeMetatable(a.type(), mt);
+            return a;
         }
     }
 

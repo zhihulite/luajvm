@@ -33,6 +33,19 @@ public class AndroidLuaJavaContext implements LuaJavaContext {
 
     //  volatile：LuaEngine 在主线程初始化，Lua 可能在 worker 线程触发 override。
     private static volatile LuaContext sLuaContext;
+    private final LuaContext owner;
+
+    public AndroidLuaJavaContext() {
+        this(null);
+    }
+
+    public AndroidLuaJavaContext(LuaContext owner) {
+        this.owner = owner;
+    }
+
+    private LuaContext host() {
+        return owner != null ? owner : getLuaContext();
+    }
 
     /**
      * 获取当前 LuaContext（可能为 null）。
@@ -91,7 +104,7 @@ public class AndroidLuaJavaContext implements LuaJavaContext {
      */
     @Override
     public Object createProxy(Class<?>[] ifaces, LuaValue handler) {
-        return LuaInterfaceProxy.create(ifaces, handler, getLuaContext());
+        return LuaInterfaceProxy.create(ifaces, handler, host());
     }
 
     /**
@@ -109,6 +122,6 @@ public class AndroidLuaJavaContext implements LuaJavaContext {
     @Override
     public Object override(Class<?> clazz, Varargs args) {
         LuaClassProxy proxy = new LuaClassProxy(clazz);
-        return proxy.create(sLuaContext, args);
+        return proxy.create(host(), args);
     }
 }

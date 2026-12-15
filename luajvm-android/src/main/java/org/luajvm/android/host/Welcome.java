@@ -23,6 +23,9 @@ import org.luajvm.android.util.LuaUtil;
 import com.google.android.material.textview.MaterialTextView;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.Objects;
 
 /**
  * 欢迎/启动页 Activity，负责版本检测、资源解压、执行 welcome.lua。
@@ -130,7 +133,7 @@ public class Welcome extends AppCompatActivity implements LuaHost {
         detectVersionChangeAndExtract();
 
         String welcomePath = mDelegate.getLuaPath(getWelcomeScriptName());
-        if (new File(welcomePath).exists()) {
+        if (LuaUtil.luaEntryExists(new File(welcomePath))) {
             mDelegate.init(welcomePath, new Object[]{mVersionName, mOldVersionName});
         } else {
             startMainActivity();
@@ -166,28 +169,19 @@ public class Welcome extends AppCompatActivity implements LuaHost {
             mVersionName = pkgInfo.versionName;
             mOldVersionName = prefs.getString("versionName", "");
 
-            if (!mVersionName.equals(mOldVersionName)) {
-                prefs.edit().putString("versionName", mVersionName).apply();
-                mVersionChanged = true;
-            }
+            var app = (LuaApplication) getApplication();
+            File localDir = new File(app.getLocalDir());
+            boolean extract = savedUpdateTime != apkUpdateTime
+                    || !LuaUtil.luaEntryExists(new File(localDir, "main.lua"));
+            if (extract) unzipFromApk("assets/", localDir);
 
-            if (savedUpdateTime != apkUpdateTime) {
-                prefs.edit().putLong("lastUpdateTime", apkUpdateTime).apply();
-                var app = (LuaApplication) getApplication();
-                unzipFromApk("assets/", new File(app.getLocalDir()));
-                onUpdateExtracted();
-            } else {
-                //  pm clear 等场景 apkUpdateTime 不变但 filesDir 为空，
-                //   Activity fallbackPath（如 main.lua）缺失会走 default view。
-                //   故关键文件缺失时强制解压，避免主页面无法进入。
-                var app = (LuaApplication) getApplication();
-                var mainLua = new File(app.getLocalDir(), "main.lua");
-                if (!LuaUtil.luaEntryExists(mainLua)) {
-                    unzipFromApk("assets/", new File(app.getLocalDir()));
-                    onUpdateExtracted();
-                }
+            mVersionChanged = !Objects.equals(mVersionName, mOldVersionName);
+            if (extract || mVersionChanged) {
+                prefs.edit().putLong("lastUpdateTime", apkUpdateTime)
+                        .putString("versionName", mVersionName).apply();
             }
-        } catch (PackageManager.NameNotFoundException e) {
+            if (extract) onUpdateExtracted();
+        } catch (PackageManager.NameNotFoundException | UncheckedIOException e) {
             LuaConfig.logError("detectVersionChangeAndExtract", e);
         }
     }
@@ -203,8 +197,8 @@ public class Welcome extends AppCompatActivity implements LuaHost {
                         + " non-asset file(s) removed under " + destDir
                         + " " + orphans + " — persist script data under getLuaExtDir()");
             }
-        } catch (Exception e) {
-            LuaConfig.logError("unzipFromApk", e);
+        } catch (IOException e) {
+            throw new UncheckedIOException("unzipFromApk failed", e);
         }
     }
 

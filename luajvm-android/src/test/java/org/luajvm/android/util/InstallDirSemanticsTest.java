@@ -3,11 +3,13 @@ package org.luajvm.android.util;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import org.junit.Test;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +28,37 @@ import java.util.zip.ZipOutputStream;
  * 不触碰 android stub（stub 方法体是 {@code throw new RuntimeException("Stub!")}）。
  */
 public class InstallDirSemanticsTest {
+
+    @Test
+    public void interruptedSwitchKeepsBackupUntilRecovery() throws Exception {
+        Path tmp = Files.createTempDirectory("installdir");
+        Path previous = Files.createDirectory(tmp.resolve(".files.luajvm-previous"));
+        Files.writeString(previous.resolve("main.lua"), "previous");
+        Path dir = Files.createDirectory(tmp.resolve("files"));
+        Files.writeString(dir.resolve("other"), "created at startup");
+        assertThrows(IOException.class, () -> AssetInstaller.extract(
+                tmp.resolve("missing.apk").toString(), "assets/", dir.toFile(), false));
+        assertEquals("previous", Files.readString(dir.resolve("main.lua")));
+        assertEquals("created at startup", Files.readString(dir.resolve("other")));
+        File apk = fakeApk(tmp, "main.lua", "pages/b.lua");
+        AssetInstaller.extract(apk.getAbsolutePath(), "assets/", dir.toFile(), false);
+        assertEquals("content:pages/b.lua", Files.readString(dir.resolve("pages/b.lua")));
+        assertFalse(Files.exists(previous));
+    }
+
+    @Test
+    public void failedUpdateKeepsLastInstallAndCanRetry() throws Exception {
+        Path tmp = Files.createTempDirectory("installdir");
+        Path dir = Files.createDirectory(tmp.resolve("files"));
+        Files.writeString(dir.resolve("main.lua"), "previous");
+        File apk = fakeApk(tmp, "main.lua", "pages", "pages/b.lua");
+        assertThrows(IOException.class,
+                () -> AssetInstaller.extract(apk.getAbsolutePath(), "assets/", dir.toFile(), false));
+        assertEquals("previous", Files.readString(dir.resolve("main.lua")));
+        fakeApk(tmp, "main.lua", "pages/b.lua");
+        AssetInstaller.extract(apk.getAbsolutePath(), "assets/", dir.toFile(), false);
+        assertEquals("content:pages/b.lua", Files.readString(dir.resolve("pages/b.lua")));
+    }
 
     /** 造一个含 assets/ 前缀条目的假 APK。 */
     private static File fakeApk(Path dir, String... entries) throws Exception {

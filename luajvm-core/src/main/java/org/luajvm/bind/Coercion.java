@@ -15,14 +15,19 @@ import org.luajvm.core.LuaString;
 import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
-import org.luajvm.spi.Loggers;
+import org.luajvm.core.LuaErrors;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Array;
-import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.LinkedList;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.List;
@@ -148,11 +153,13 @@ public final class Coercion {
     }
 
     /**
-     * 带状态入口：Class 值经 g 包装 JavaClass（按 g 缓存）；g 为 null 时回落运行状态
-     * 推断（与 {@link #toLua(Object)} 同行为）。其余类型与无状态入口完全一致。
+     * 带状态入口：新建的 Java 包装归属 g，已有 LuaValue 保留原归属。
      */
     public static LuaValue toLua(Globals g, Object o) {
-        return toLuaInternal(g, o);
+        LuaValue value = toLuaInternal(g, o);
+        if (g != null && value instanceof JavaObject wrapper && value != o && wrapper.javaClass == null)
+            wrapper.javaClass = JavaClass.forClass(g, wrapper.udatamem.getClass());
+        return value;
     }
 
     private static LuaValue toLuaInternal(Globals g, Object o) {
@@ -202,6 +209,11 @@ public final class Coercion {
 
     public static Object arrayCoerce(LuaValue value, Class<?> clazz) {
         return new ArrayCoercion(clazz).coerce(value);
+    }
+
+    private static Class<?> userdataType(LuaValue value) {
+        Object instance = value.touserdata();
+        return instance == null ? null : instance.getClass();
     }
 
     static int inheritanceLevels(Class<?> baseclass, Class<?> subclass) {
@@ -273,10 +285,8 @@ public final class Coercion {
         }
         if (c.isArray()) {
             return new ArrayCoercion(c.getComponentType());
-        } else if (Map.class.isAssignableFrom(c)) {
-            return new ContainerCoercion(ContainerCoercion.Kind.MAP, c);
-        } else if (Collection.class.isAssignableFrom(c)) {
-            return new ContainerCoercion(ContainerCoercion.Kind.COLLECTION, c);
+        } else if (Map.class.isAssignableFrom(c) || Collection.class.isAssignableFrom(c)) {
+            return new ContainerCoercion(c);
         } else {
             return new ObjectCoercion(c);
         }
@@ -407,11 +417,13 @@ public final class Coercion {
             return switch (value.type()) {
                 case LuaValue.TNIL -> 32;
                 case LuaValue.TBOOLEAN -> 0;
+                case LuaValue.TUSERDATA -> value.touserdata() instanceof Boolean ? 0 : SCORE_UNCOERCIBLE;
                 default -> SCORE_UNCOERCIBLE;
             };
         }
 
         public Object coerce(LuaValue value) {
+            if (value.isuserdata() && value.touserdata() instanceof Boolean b) return b;
             return value.toboolean() ? Boolean.TRUE : Boolean.FALSE;
         }
     }
@@ -628,13 +640,14 @@ public final class Coercion {
                 return target.scoreNumber(value.todouble());
             }
             if (value.isuserdata()) {
-                return target.matchesBoxed(value.touserdata().getClass()) ? 0 : SCORE_UNCOERCIBLE;
+                return target.matchesBoxed(userdataType(value)) ? 0 : SCORE_UNCOERCIBLE;
             }
             return SCORE_UNCOERCIBLE;
         }
 
         public Object coerce(LuaValue value) {
             if (value.isuserdata()) {
+                if (value.touserdata() instanceof Character c) return target.convert((int) c);
                 Number n = value.touserdata(Number.class);
                 // java-only: 非 Number 的 userdata 取不到数字，返回 null 由调用方判失败；
                 //   直接 n.xxxValue() 会在 coerce 内 NPE，根因看不出来
@@ -690,9 +703,12 @@ public final class Coercion {
 
         public int score(LuaValue value) {
             return switch (value.type()) {
-                case LuaValue.TTABLE -> value.length() == 0 ? 0 : check(value);
-                case LuaValue.TUSERDATA ->
-                        inheritanceLevels(componentType, value.touserdata().getClass().getComponentType());
+                case LuaValue.TTABLE -> check(value);
+                case LuaValue.TUSERDATA -> {
+                    Class<?> actual = userdataType(value);
+                    yield actual == null ? SCORE_UNCOERCIBLE
+                            : inheritanceLevels(componentType, actual.getComponentType());
+                }
                 case LuaValue.TNIL -> SCORE_NULL_VALUE;
                 default -> SCORE_UNCOERCIBLE;
             };
@@ -701,16 +717,10 @@ public final class Coercion {
         private int check(LuaValue value) {
             int n = 0;
             int len = value.length();
-            int s = 1;
-            if (len > 10)
-                s = len / 10;
-            for (int i = 0; i < len; i += s) {
-                // 用 get（rawget 元素）而非 arg - LuaTable 作 Varargs 时 arg(1) 返回自身
+            for (int i = 0; i < len; i++) {
                 int r = componentCoercion.score(value.get(i + 1));
-                if (r > n)
-                    n = r;
-                if (r == SCORE_WRONG_TYPE)
-                    break;
+                if (r >= SCORE_UNCOERCIBLE) return SCORE_UNCOERCIBLE;
+                n = Math.max(n, r);
             }
             return n;
         }
@@ -732,100 +742,70 @@ public final class Coercion {
         }
     }
 
-    /**
-     * Collection/Map 形参的共享转换器：table 按序填充容器，具体容器类型与填充策略由
-     * 容器种类（枚举）决定。接口或抽象目标回落到 ArrayList/HashMap。
-     */
+    // java-only: 容器参数在适配器创建时解析可赋值的零参构造器。
     static final class ContainerCoercion implements Adapter {
-        enum Kind {
-            COLLECTION {
-                @SuppressWarnings("unchecked")
-                Object create(Class<?> type) throws ReflectiveOperationException {
-                    Collection<Object> c = type.isInterface()
-                            ? new ArrayList<>()
-                            : (Collection<Object>) type.getDeclaredConstructor().newInstance();
-                    return c;
-                }
+        private static final Class<?>[] IMPLEMENTATIONS = {
+                ArrayList.class, LinkedHashSet.class, TreeSet.class, LinkedList.class,
+                HashMap.class, TreeMap.class, ConcurrentHashMap.class
+        };
+        private final Class<?> target;
+        private final Constructor<?> constructor;
+        private final Adapter element = getCoercion(Object.class);
 
-                void fill(Object container, LuaValue table, Adapter component) {
-                    Collection<Object> c = (Collection<Object>) container;
-                    int n = table.length();
-                    for (int i = 0; i < n; i++)
-                        c.add(component.coerce(table.get(i + 1)));
-                }
-            },
-            MAP {
-                @SuppressWarnings("unchecked")
-                Object create(Class<?> type) throws ReflectiveOperationException {
-                    Map<Object, Object> m = type.equals(Map.class)
-                            ? new HashMap<>()
-                            : (Map<Object, Object>) type.getDeclaredConstructor().newInstance();
-                    return m;
-                }
-
-                void fill(Object container, LuaValue table, Adapter component) {
-                    Map<Object, Object> m = (Map<Object, Object>) container;
-                    Varargs ret = table.next(LuaValue.NIL);
-                    // LuaTable.next 无条目返回 LuaValue.NONE（表结束哨兵）。
-                    while (ret != LuaValue.NONE) {
-                        LuaValue k = ret.arg1();
-                        m.put(component.coerce(k), component.coerce(ret.arg(2)));
-                        ret = table.next(k);
-                    }
-                }
-            };
-
-            /** 按目标类型实例化容器；无法实例化时上抛由调用方记日志。 */
-            abstract Object create(Class<?> type) throws ReflectiveOperationException;
-
-            /** 把 Lua 表内容填充进容器。 */
-            abstract void fill(Object container, LuaValue table, Adapter component);
+        ContainerCoercion(Class<?> target) {
+            this.target = target;
+            this.constructor = constructorFor(target);
         }
 
-        final Class<?> componentType;
-        final Kind kind;
-        final Adapter componentCoercion;
-
-        ContainerCoercion(Kind kind, Class<?> componentType) {
-            this.kind = kind;
-            this.componentType = componentType;
-            // 元素按 Object 宽松转换：componentType 是容器类型（List/ArrayList），
-            //   不是元素泛型（运行时不可知）。拿容器类型当元素目标校验会让
-            //   userdata 元素全部 optuserData 失败转成 null（字符串元素因
-            //   toJavaString 无视目标侥幸正确），填进容器的全是 null。
-            this.componentCoercion = new ObjectCoercion(Object.class);
-        }
-
-        public String toString() {
-            return kind + "Coercion(" + componentType.getName() + ")";
+        private static Constructor<?> constructorFor(Class<?> type) {
+            if (Modifier.isAbstract(type.getModifiers())) {
+                for (Class<?> candidate : IMPLEMENTATIONS) {
+                    if (type.isAssignableFrom(candidate)) return constructorFor(candidate);
+                }
+                return null;
+            }
+            try {
+                return type.getConstructor();
+            } catch (NoSuchMethodException e) {
+                return null;
+            }
         }
 
         public int score(LuaValue value) {
             return switch (value.type()) {
-                case LuaValue.TTABLE -> 10;
-                case LuaValue.TUSERDATA ->
-                        inheritanceLevels(componentType, value.touserdata().getClass());
+                case LuaValue.TTABLE -> constructor == null ? SCORE_UNCOERCIBLE : 10;
+                case LuaValue.TUSERDATA -> inheritanceLevels(target, userdataType(value));
                 case LuaValue.TNIL -> SCORE_NULL_VALUE;
                 default -> SCORE_UNCOERCIBLE;
             };
         }
 
+        @SuppressWarnings("unchecked")
         public Object coerce(LuaValue value) {
-            return switch (value.type()) {
-                case LuaValue.TTABLE -> {
-                    try {
-                        Object container = kind.create(componentType);
-                        kind.fill(container, value, componentCoercion);
-                        yield container;
-                    } catch (ReflectiveOperationException e) {
-                        Loggers.get().e("Coercion", "error", e);
-                        yield null;
+            if (value.isnil()) return null;
+            if (value.isuserdata(target)) return value.touserdata();
+            if (constructor == null || !value.istable())
+                throw LuaErrors.errorObject("cannot convert " + value.typeName() + " to " + target.getName());
+            try {
+                Object container = constructor.newInstance();
+                if (container instanceof Map<?, ?>) {
+                    Map<Object, Object> map = (Map<Object, Object>) container;
+                    LuaValue key = LuaValue.NIL;
+                    while (true) {
+                        Varargs next = value.next(key);
+                        key = next.arg1();
+                        if (key.isnil()) break;
+                        map.put(element.coerce(key), element.coerce(next.arg(2)));
                     }
+                } else {
+                    Collection<Object> items = (Collection<Object>) container;
+                    int n = value.length();
+                    for (int i = 1; i <= n; i++) items.add(element.coerce(value.get(i)));
                 }
-                case LuaValue.TUSERDATA -> value.touserdata();
-                case LuaValue.TNIL -> null;
-                default -> null;
-            };
+                return container;
+            } catch (ReflectiveOperationException | ClassCastException | IllegalArgumentException e) {
+                throw LuaErrors.errorObject("cannot populate " + target.getName() + ": " + e, e);
+            }
         }
     }
 
@@ -841,11 +821,11 @@ public final class Coercion {
             }
             return switch (value.type()) {
                 case LuaValue.TNUMBER ->
-                        inheritanceLevels(targetType, value.isinteger() ? Integer.class : Double.class);
+                        inheritanceLevels(targetType, value.isinteger() ? integerType(value.tolong()) : Double.class);
                 case LuaValue.TBOOLEAN -> inheritanceLevels(targetType, Boolean.class);
                 case LuaValue.TSTRING -> inheritanceLevels(targetType, String.class);
                 case LuaValue.TUSERDATA ->
-                        inheritanceLevels(targetType, value.touserdata().getClass());
+                        inheritanceLevels(targetType, userdataType(value));
                 case LuaValue.TTABLE -> {
                     if (targetType.isInterface())
                         yield SCORE_WRONG_TYPE;
@@ -865,9 +845,13 @@ public final class Coercion {
         }
 
         /** Lua integer 是 64 位：超 int 值域必须装箱 Long，无条件 toint 会静默截断。 */
+        private static Class<?> integerType(long value) {
+            return value == (int) value ? Integer.class : Long.class;
+        }
+
         private static Object boxInteger(LuaValue value) {
             long v = value.tolong();
-            return (v >= Integer.MIN_VALUE && v <= Integer.MAX_VALUE) ? (Object) (int) v : (Object) v;
+            return integerType(v) == Integer.class ? (Object) (int) v : (Object) v;
         }
 
         public Object coerce(LuaValue value) {

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 
 import org.luajvm.android.runtime.LuaLog;
+import org.luajvm.android.runtime.LuaPathResolver;
 
 import org.luajvm.core.LuaString;
 
@@ -523,10 +524,6 @@ public class LuaUtil {
      * 且 Activity 走 default view 使 {@code Globals} 为 null。
      */
     public static boolean luaEntryExists(File luaFile) {
-        if (luaFile == null) return false;
-        if (luaFile.isFile()) return true;
-        String path = luaFile.getPath();
-        return path.endsWith(".lua")
-                && new File(path.substring(0, path.length() - 4) + ".luac").isFile();
+        return LuaPathResolver.luaEntryExists(luaFile);
     }
 }

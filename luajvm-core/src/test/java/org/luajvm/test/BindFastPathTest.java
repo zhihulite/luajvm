@@ -1,17 +1,19 @@
-// java-only 门禁：bind 层四项快路径的行为等价 + 内存有界性。
+// java-only: 绑定层快路径等价、状态归属与内存有界性。
 package org.luajvm.test;
 
+import org.luajvm.bind.Coercion;
+import org.luajvm.bind.JavaCall;
 import org.luajvm.bind.Platform;
 import org.luajvm.core.Globals;
 import org.luajvm.core.LuaError;
 import org.luajvm.core.LuaGC;
 import org.luajvm.core.LuaString;
+import org.luajvm.core.LuaUserdata;
 import org.luajvm.core.LuaValue;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
-import org.luajvm.bind.Coercion;
 
 /**
  * 覆盖四条 bind 层快路径，每条都必须与关闭时行为逐位一致。
@@ -49,6 +51,7 @@ public final class BindFastPathTest {
         testCacheFieldsAreInstanceScoped();
         testInnerClassLazy();
         testNoMethodHandleInCore();
+        testMultipleStates();
 
         if (failures > 0) {
             System.out.println("BindFastPathTest FAILED: " + failures + " 处");
@@ -609,6 +612,62 @@ public final class BindFastPathTest {
     private static void check(boolean ok, String what) {
         System.out.println((ok ? "  OK   " : "  FAIL ") + what);
         if (!ok) failures++;
+    }
+
+    private static void testMultipleStates() {
+        Globals first = Platform.standardGlobals();
+        Globals second = Platform.standardGlobals();
+        try {
+            String preload = """
+                    Bound = luajava.bindClass('java.lang.StringBuilder')
+                    storedIterator = ipairs({})
+                    storedConstructor = luajava.bindClass('org.luajvm.test.InteropTestBean').new
+                    obj = Bound()
+                    list = luajava.bindClass('java.util.Collections').singletonList(Bound)
+                    map = luajava.bindClass('java.util.HashMap')()
+                    map.k = Bound
+                    function store(c) saved = c return rawequal(c, Bound) end
+                    """;
+            first.execute(preload);
+            second.execute(preload);
+            first.execute("getmetatable(obj).flag=17 getmetatable(list).flag=37");
+            second.execute("assert(getmetatable(obj).flag==nil and getmetatable(list).flag==nil)");
+            check(first.get("Bound") != second.get("Bound"), "每个状态持有独立的类包装");
+            check(Coercion.toLua(first, new Object()).getmetatable()
+                    != Coercion.toLua(second, new Object()).getmetatable(), "显式归属在入表前生效");
+            JavaCall.setField(second, "cls", StringBuilder.class);
+            JavaCall.setField(second.get("obj"), "extraClass", StringBuilder.class);
+            check(second.get("cls") == second.get("Bound"), "setField 使用目标表归属");
+            check(second.get("obj").get("extraClass") == second.get("Bound"), "扩展属性使用目标对象归属");
+            LuaValue bound = second.get("Bound");
+            bound.set("ownerMarker", LuaValue.valueOf(79));
+            LuaValue direct = JavaCall.construct(bound);
+            check(LuaValue.ownerOf(direct) == second, "构造结果在入表前继承声明类的状态");
+            check(direct.get("ownerMarker").toint() == 79, "构造结果复用类扩展属性");
+            check(JavaCall.invokeMember(direct.get("getClass")) == bound, "构造后立即调用方法的类归属");
+            check(LuaValue.ownerOf(JavaCall.invokeMember(bound.get("new"))) == second, "直接 .new 的状态归属");
+            int registered = LuaUserdata.managedUserdataCount(second);
+            for (int i = 0; i < 500; i++) JavaCall.construct(bound);
+            check(LuaUserdata.managedUserdataCount(second) == registered, "临时包装随宿主释放");
+            try {
+                first.set("foreign", direct);
+                check(false, "跨状态写入必须被拒绝");
+            } catch (LuaError expected) {
+                check(LuaValue.ownerOf(direct) == second, "跨状态写入拒绝后仍保持原归属");
+            }
+            LuaValue list = second.get("list");
+            LuaValue map = second.get("map");
+            check(JavaCall.invokeMember(second.get("obj").get("getClass")) == bound, "方法返回值按接收者归属");
+            check(list.get(1) == bound && list.next(LuaValue.NIL).arg(2) == bound, "列表及迭代结果归属");
+            check(map.get("k") == bound && map.next(LuaValue.NIL).arg(2) == bound, "Map 及迭代结果归属");
+            check(Boolean.TRUE.equals(JavaCall.call(second.get("store"), StringBuilder.class)), "call 按闭包归属传 Class");
+            check(JavaCall.callLua(second.get("store"), StringBuilder.class) == LuaValue.TRUE, "callLua 按闭包归属传 Class");
+            first.close();
+            second.execute("collectgarbage() assert(Bound():append(42):toString() == '42')");
+        } finally {
+            first.close();
+            second.close();
+        }
     }
 
     private BindFastPathTest() {

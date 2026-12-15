@@ -5,21 +5,27 @@ import org.luajvm.core.Globals;
 import org.luajvm.core.LuaFunction;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
+import org.luajvm.tools.LuacCompiler;
 import org.luajvm.vm.LuaCall;
 import org.luajvm.vm.LuaPlatform;
 
 import java.io.ByteArrayInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.StringJoiner;
 
 /**
  * Java API 合约测试：Lua 5.5 二进制 chunk dump/load round-trip。
  * <p>
  * 覆盖：compileToChunk/executeChunk、Lua 5.5 chunk 头（0x1B 4C 75 61 + 0x55 版本）、
- * strip 行为。全部使用内存流（Android 无 /tmp）。
+ * strip 行为和批量预编译的增量更新。
  */
 public class ChunkTest {
     static int passed = 0, failed = 0;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.out.println("=== Lua Chunk Dump/Load Test ===\n");
 
         // 测试 1: dump/load round trip（compileToChunk/executeChunk）
@@ -92,8 +98,61 @@ public class ChunkTest {
             failed++;
         }
 
+        testPrecompile();
+        testVanillaStringIndices();
         System.out.println("\n=== Results: " + passed + " passed, " + failed + " failed ===");
         if (failed > 0) System.exit(1);
+    }
+
+    // java-only: vanilla Lua 5.5.1 用 string.dump(load(source, "chunk"), strip) 生成摘要。
+    private static void testVanillaStringIndices() throws Exception {
+        StringJoiner constants = new StringJoiner(",");
+        for (int i = 1; i <= 175; i++) constants.add("\"resource_" + i + "\"");
+        String binary = "a".repeat(88) + "\\0\\255";
+        String source = """
+                local texts = {%s}
+                local function first() return "%s", "", "resource_128", "resource_127" end
+                local function second() return "%s", "", "resource_128", "resource_127" end
+                return #texts, first(), second()
+                """.formatted(constants, binary, binary);
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        HexFormat hex = HexFormat.of().withUpperCase();
+        checkEquals("vanilla shared strings and absolute lines",
+                "81A17D56AD00BF29BFE175A38818B488AA58C5E02059543067DE0AEBA5816385",
+                hex.formatHex(sha.digest(LuaPlatform.compileToChunk(source, false))));
+        checkEquals("vanilla shared strings stripped",
+                "25EE27631372D72A6B4D7946FE0F4C29E0C5862C1424BC53D2DE386CCDEFA9B9",
+                hex.formatHex(sha.digest(LuaPlatform.compileToChunk(source, true))));
+    }
+
+    private static void testPrecompile() throws Exception {
+        Path dir = Files.createTempDirectory("luajvm-chunk");
+        Path source = dir.resolve("a.lua");
+        Path output = dir.resolve("a.luac");
+        Path nested = dir.resolve("nested.lua");
+        Path good = nested.resolve("b.lua");
+        Path compiled = nested.resolve("b.luac");
+        try {
+            Files.writeString(source, "return 1");
+            LuacCompiler.main(new String[]{source.toString()});
+            if (!Files.isRegularFile(output)) throw new AssertionError("missing a.luac");
+            Files.writeString(source, "return (");
+            Files.createDirectory(nested);
+            Files.writeString(good, "return 42");
+            LuacCompiler.main(new String[]{dir.toString(), "--keep-going"});
+            if (Files.exists(output)) throw new AssertionError("stale a.luac");
+            Globals g = LuaPlatform.standardGlobals();
+            try {
+                Varargs value = LuaPlatform.executeChunk(g, Files.readAllBytes(compiled));
+                checkEquals("keep-going compiles remaining files", "42", value.arg1().toJavaString());
+            } finally {
+                g.close();
+            }
+        } finally {
+            for (Path file : new Path[]{compiled, good, nested, output, source, dir}) {
+                Files.deleteIfExists(file);
+            }
+        }
     }
 
     static void testRoundTrip(String src, String expected) {

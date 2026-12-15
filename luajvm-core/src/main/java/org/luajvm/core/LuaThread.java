@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.ServiceLoader;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -552,14 +551,9 @@ public class LuaThread extends LuaValue {
                 coroCond.signal();  // java diff: signalAll->signal（严格握手，最多 1 个等待者）
             }
 
-            // Continuation 模式无需等待：run() 已同步返回。
-            //   仅线程模式要等协程线程把状态推进到 yield 或终态。
+            // java-only: 宿主中断时仍须释放锁，等协程完成交接并保留中断标记。
             while (!useCont() && status == LUA_OK && func != null) {
-                try {
-                    coroCond.await(5, TimeUnit.SECONDS);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
+                coroCond.awaitUninterruptibly();
             }
             if (errorValue != null) {
                 return varargsOf(LuaValue.FALSE, errorValue);

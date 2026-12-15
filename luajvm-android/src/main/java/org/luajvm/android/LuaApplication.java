@@ -114,11 +114,10 @@ public class LuaApplication extends Application {
 
         Thread extractor = new Thread(() -> {
             try {
-                // 脚本调试产物目录（getDir("lua")/getDir("lib")）的内容随 APK 更新失效，
-                // 与安装区一起在更新解压时清空
+                if (!unzipFromApk("assets/", new File(mLocalDir))) return;
+                // 安装成功后清理与上一份脚本关联的调试产物。
                 LuaUtil.rmDir(getDir("lua", MODE_PRIVATE));
                 LuaUtil.rmDir(getDir("lib", MODE_PRIVATE));
-                unzipFromApk("assets/", new File(mLocalDir));
                 writeLastUpdateTime();
             } finally {
                 mAssetsLatch.countDown();
@@ -140,21 +139,21 @@ public class LuaApplication extends Application {
         }
     }
 
-    private void unzipFromApk(String entryPrefix, File destDir) {
+    private boolean unzipFromApk(String entryPrefix, File destDir) {
         try {
-            var orphans = AssetInstaller.extract(this, entryPrefix, destDir, false);
+            var orphans = AssetInstaller.extract(this, entryPrefix, destDir, true);
             if (!orphans.isEmpty()) {
-                // 安装区每次解压前整目录清空，非 assets 产物随之消失。语义如此（用户数据
-                // 归 getLuaExtDir），但静默消失会让脚本作者无从定位，故列出来。
                 LuaConfig.logWarn("install dir wiped " + orphans.size()
                         + " non-asset file(s); persist under getLuaExtDir() instead: " + orphans);
             }
+            return true;
         } catch (Exception e) {
             Log.e("LuaApplication", "unzipFromApk failed", e);
             // 落进应用内日志（Lua 侧 log 列表可见）——否则失败只剩 logcat 一条，
             // 界面按 fallback 空白启动却无任何 Lua 可见线索
             LuaLog.getInstance()
                     .addError("extractAssets", new RuntimeException("unzipFromApk failed: " + e, e));
+            return false;
         }
     }
 
@@ -177,7 +176,7 @@ public class LuaApplication extends Application {
     /**
      * 脚本安装目录（{@code getFilesDir}）。
      *
-     * <p><b>安装区语义</b>：每次解压前由 {@link AssetInstaller#extract} 整目录清空，
+     * <p><b>安装区语义</b>：{@link AssetInstaller#extract} 解压成功后才切换目录并清空旧安装，
      * 内容完全由 APK 内 assets 决定 —— 首次安装、APK 更新、以及关键文件缺失时都会重解压。
      * 脚本写在这里的文件会在升级时消失（清空前由 extract 返回孤儿清单、调用方告警）。
      *

@@ -12,6 +12,7 @@ import org.luajvm.core.LuaTable;
 import org.luajvm.core.LuaValue;
 import org.luajvm.core.Varargs;
 import org.luajvm.spi.LuaJavaContext;
+import org.luajvm.vm.LuaCall;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -23,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -59,11 +61,42 @@ public final class ConcurrencyScenarioTest {
         runScenario("createProxy 多线程回调", ConcurrencyScenarioTest::testProxyCallbackFromManyThreads);
         runScenario("多 Globals 并行", ConcurrencyScenarioTest::testMultipleActivitiesInParallel);
         runScenario("多 Globals 并发分配与编译", ConcurrencyScenarioTest::testConcurrentAllocationAndCompile);
+        runScenario("关闭时排队的回调", ConcurrencyScenarioTest::testQueuedCallbackAfterClose);
         if (failures > 0) {
             System.err.println("ConcurrencyScenarioTest: " + failures + " FAILED");
             System.exit(1);
         }
         System.out.println("ConcurrencyScenarioTest: PASS");
+    }
+
+    private static void testQueuedCallbackAfterClose() {
+        Globals g = Platform.standardGlobals();
+        g.execute("runs = 0 function late() runs = runs + 1 end");
+        LuaValue callback = g.get("late");
+        FutureTask<Boolean> pending = new FutureTask<>(() -> {
+            try {
+                LuaCall.invoke(callback, LuaValue.NONE);
+                return false;
+            } catch (LuaError e) {
+                return e.getMessage().contains("closed");
+            }
+        });
+        Thread worker = new Thread(pending, "late-callback");
+        worker.setDaemon(true);
+        g.runGuarded(() -> {
+            worker.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (worker.getState() != Thread.State.WAITING && System.nanoTime() < deadline)
+                Thread.yield();
+            check("工作线程已在执行锁排队", worker.getState() == Thread.State.WAITING);
+            g.close();
+            g.close();
+        });
+        try {
+            check("关闭后拒绝排队的回调", pending.get(5, TimeUnit.SECONDS) && g.get("runs").toint() == 0);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     // -- 场景 1：createProxy 回调，多线程并发调用 --------------------------

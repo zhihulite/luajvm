@@ -10,6 +10,13 @@ import java.util.List;
  * Lua 路径解析器，统一管理 luaDir/rootDir/extDir 等路径。
  */
 public class LuaPathResolver {
+    public static boolean luaEntryExists(File luaFile) {
+        if (luaFile == null) return false;
+        if (luaFile.isFile()) return true;
+        String path = luaFile.getPath();
+        return path.endsWith(".lua") && new File(path + "c").isFile();
+    }
+
 
     private final Context mApplication;
     private String mLuaDir;

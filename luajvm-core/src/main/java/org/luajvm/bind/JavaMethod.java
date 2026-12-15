@@ -8,6 +8,7 @@ import org.luajvm.core.Varargs;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 /**
  * 包装 Java 方法的 LuaValue。
@@ -20,9 +21,35 @@ class JavaMethod extends ExecutableBinding {
     private final Class<?> returnType;
 
     private JavaMethod(Method m) {
-        super(m);
-        this.method = m;
-        this.returnType = m.getReturnType();
+        super(accessibleMethod(m));
+        this.method = (Method) member;
+        this.returnType = method.getReturnType();
+    }
+
+    // java-only: 非公开实现类经公开接口或父类的同签名方法分派。
+    private static Method accessibleMethod(Method method) {
+        Class<?> type = method.getDeclaringClass();
+        if (Modifier.isPublic(type.getModifiers()) || Modifier.isStatic(method.getModifiers())) return method;
+        Method accessible = publicDeclaration(type, method.getName(), method.getParameterTypes());
+        return accessible != null ? accessible : method;
+    }
+
+    private static Method publicDeclaration(Class<?> type, String name, Class<?>[] parameters) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            if (Modifier.isPublic(c.getModifiers())) {
+                try {
+                    Method method = c.getMethod(name, parameters);
+                    if (Modifier.isPublic(method.getDeclaringClass().getModifiers())) return method;
+                } catch (NoSuchMethodException ignored) {
+                    continue;
+                }
+            }
+            for (Class<?> iface : c.getInterfaces()) {
+                Method method = publicDeclaration(iface, name, parameters);
+                if (method != null) return method;
+            }
+        }
+        return null;
     }
 
     /**
@@ -66,18 +93,14 @@ class JavaMethod extends ExecutableBinding {
     }
 
     public Varargs invokeJavaMethod(LuaValue obj, Varargs args) {
-        if (params.varargs == null && params.fixedargs.length != args.narg())
-            throw new IllegalArgumentException(method.toString());
         Object instance = obj.checkuserdata();
-        // convertArgs 的数组**不含** receiver（Method.invoke 单独收 instance），
-        //   0 参方法复用 EMPTY_ARGS 常量。
-        Object[] a = MemberSupport.convertArgs(params, args);
+        Object[] a = convertedArguments(args);
         try {
             if (returnType == Void.TYPE) {
                 InvokeSupport.invokeVoid(method, instance, a);
                 return obj;
             }
-            return Coercion.toLua(InvokeSupport.invoke(method, instance, a));
+            return Coercion.toLua(LuaValue.ownerOf(obj), InvokeSupport.invoke(method, instance, a));
         } catch (InvocationTargetException e) {
             LuaErrors.error(method + " " + e.getTargetException());
         } catch (Throwable e) {
@@ -92,104 +115,26 @@ class JavaMethod extends ExecutableBinding {
         throw new UnsupportedOperationException("method invoke goes through invokeJavaMethod");
     }
 
-    // 打分跳过 arg1（receiver） - Overload 匹配时 args 含 receiver（冒号调用或
-    //   JavaOOMethod 插入），方法签名仅含实际参数；不减则 narg 恒比 fixedargs 多 1，
-    //   无 varargs 的方法全部判 UNCOERCIBLE（"no coercible public method"）。
-    @Override
-    int score(Varargs args) {
-        return MemberSupport.score(params, args.subargs(2));
-    }
-
     @Override
     public String toJavaString() {
         return "JavaMethod{\n  " + method + "\n}";
     }
 
-    static class Overload extends LuaFunction implements JavaBinding {
-        final JavaMethod[] methods;
-        // 单态内联缓存 - 按参数 LuaValue 类型缓存最佳重载。
-        //   Lua->Java 调用中参数类型通常稳定（同一调用点传同类型对象），
-        //   命中时跳过线性扫描与打分，直接调最佳 JavaMethod。
-        // key 用 args.arg(2..n).getClass()（LuaValue 子类或 JavaObject），
-        //   对 userdata 取 .getClass()（实例 Class）。null = 缓存空。
-        // volatile：无同步下多线程读到的可能是旧值，但 best 会重算，仅作声明性可见性
-        private volatile Class<?>[] icKey;
-        private volatile JavaMethod icBest;
-
+    static class Overload extends Overloads<JavaMethod> {
         Overload(JavaMethod[] methods) {
-            this.methods = methods;
-        }
-
-        // 提取 LuaValue 的 Class 作 IC key。
-        //   userdata -> 实例 Class；LuaInteger/LuaString/LuaFloat/LuaBoolean -> 自身 Class；
-        //   nil/none -> null（不可缓存，nil 可匹配多个重载）。
-        private static Class<?> classOf(LuaValue v) {
-            int tt = v.type();
-            if (tt == LuaValue.TUSERDATA) {
-                Object ud = v.touserdata();  // LuaUserdata.udatamem，可能 null
-                return ud != null ? ud.getClass() : null;
-            }
-            // Lua 原生值类型用 LuaValue 子类 Class 作 key
-            return (tt == LuaValue.TNIL || tt == LuaValue.TNONE) ? null : v.getClass();
+            super(methods);
         }
 
         @Override
         public Varargs call(Varargs args) {
-            int n = args.narg();
-            // 单态 IC 检查（仅 n>=2，即至少 1 个方法参数）
-            Class<?>[] key = icKey;
-            JavaMethod best = icBest;
-            if (n >= 2 && key != null && key.length == n - 1) {
-                boolean match = true;
-                for (int i = 0; i < key.length; i++) {
-                    LuaValue v = args.arg(i + 2);
-                    Class<?> c = classOf(v);
-                    if (c != key[i]) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) {
-                    return best.invokeJavaMethod(args.arg1(),
-                            n == 2 ? args.arg(2) : args.subargs(2));
-                }
-            }
-            best = null;
-            int score = Coercion.SCORE_UNCOERCIBLE;
-            for (JavaMethod m : methods) {
-                int s = m.score(args);
-                if (s < score) {
-                    score = s;
-                    best = m;
-                    if (score == 0) break;
-                }
-            }
-            if (best == null) LuaErrors.error("no coercible public method\n" + this);
-            // 更新 IC（仅对可识别类型的参数缓存）
-            if (n >= 2) {
-                Class<?>[] newKey = new Class<?>[n - 1];
-                boolean cacheable = true;
-                for (int i = 0; i < newKey.length; i++) {
-                    Class<?> c = classOf(args.arg(i + 2));
-                    if (c == null) {
-                        cacheable = false;
-                        break;
-                    }
-                    newKey[i] = c;
-                }
-                if (cacheable) {
-                    icKey = newKey;
-                    icBest = best;
-                }
-            }
-            return best.invokeJavaMethod(args.arg1(),
-                    n == 2 ? args.arg(2) : args.subargs(2));
+            Varargs actual = args.narg() == 2 ? args.arg(2) : args.subargs(2);
+            return select(actual, "method").invokeJavaMethod(args.arg1(), actual);
         }
 
         @Override
         public String toJavaString() {
             StringBuilder buf = new StringBuilder("JavaMethod{\n");
-            for (JavaMethod m : methods) buf.append("  ").append(m.method).append("\n");
+            for (JavaMethod m : candidates) buf.append("  ").append(m.method).append("\n");
             return buf.append("}").toString();
         }
     }

@@ -1,15 +1,15 @@
 // ref: llex.c
-// diff: Token独立类代替SemInfo联合体; switch/length分派关键字; 手动解析十六进制浮点数; HashMap代替anchorstr; ls.fs/ls.dyd移至Lexer消除this.fs歧义; StringBuilder代替MBuffer; save()用ISO-8859-1保留0-255字节
+// diff: Token独立类代替SemInfo联合体; switch/length分派关键字; HashMap代替anchorstr; ls.fs/ls.dyd移至Lexer消除this.fs歧义; StringBuilder代替MBuffer; save()用ISO-8859-1保留0-255字节
 package org.luajvm.compiler;
 
 import org.luajvm.core.LuaError;
 import org.luajvm.core.LuaErrors;
+import org.luajvm.core.LuaFloat;
 import org.luajvm.core.LuaString;
 import org.luajvm.core.LuaValue;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -289,85 +289,9 @@ public final class Lexer {
 
     // lobject.c: luaO_str2num
     private static double parseHexFloat(String s) {
-        // C: luaO_str2num 用 strtod 解析十六进制浮点数；Java 的 Double.parseDouble
-        // 不接受 "0x" 前缀（仅 Long.parseLong 接受 0x 整数）。
-        // 手动解析格式 0xHHH.HHHp+/-EE：HHH 为十六进制数字，p 为二进制指数标记。
-        try {
-            boolean neg = false;
-            int i = 0;
-            if (i < s.length() && (s.charAt(i) == '+' || s.charAt(i) == '-')) {
-                neg = s.charAt(i) == '-';
-                i++;
-            }
-            if (i + 1 < s.length() && s.charAt(i) == '0' && (s.charAt(i + 1) == 'x' || s.charAt(i + 1) == 'X')) {
-                i += 2;
-            }
-            // 用 BigInteger 累积尾数避免溢出：C 的 strtod 把大十六进制整数正确舍入到
-            // 最近的 double，而 long 尾数对 >64 位字面量（如 0x13121110090807060504030201）溢出。
-            BigInteger mantissa = BigInteger.ZERO;
-            int fracBits = 0;
-            boolean hasDigit = false;
-            boolean hasFrac = false;
-            // 整数部分
-            while (i < s.length()) {
-                char c = s.charAt(i);
-                int d = hexDigit(c);
-                if (d < 0) break;
-                mantissa = mantissa.multiply(BigInteger.valueOf(16))
-                        .add(BigInteger.valueOf(d));
-                hasDigit = true;
-                i++;
-            }
-            // 小数部分
-            if (i < s.length() && s.charAt(i) == '.') {
-                i++;
-                hasFrac = true;
-                while (i < s.length()) {
-                    char c = s.charAt(i);
-                    int d = hexDigit(c);
-                    if (d < 0) break;
-                    mantissa = mantissa.multiply(BigInteger.valueOf(16))
-                            .add(BigInteger.valueOf(d));
-                    fracBits += 4;
-                    hasDigit = true;
-                    i++;
-                }
-            }
-            if (!hasDigit) throw new NumberFormatException("no digits");
-            // 指数（二进制，由 p/P 标记）
-            int exp = 0;
-            if (i < s.length() && (s.charAt(i) == 'p' || s.charAt(i) == 'P')) {
-                i++;
-                boolean expNeg = false;
-                if (i < s.length() && (s.charAt(i) == '+' || s.charAt(i) == '-')) {
-                    expNeg = s.charAt(i) == '-';
-                    i++;
-                }
-                int e = 0;
-                boolean hasExp = false;
-                while (i < s.length()) {
-                    char c = s.charAt(i);
-                    if (c < '0' || c > '9') break;
-                    e = e * 10 + (c - '0');
-                    hasExp = true;
-                    i++;
-                }
-                if (!hasExp) throw new NumberFormatException("no exponent digits");
-                exp = expNeg ? -e : e;
-            }
-            if (i != s.length()) throw new NumberFormatException("trailing chars");
-            // 尾数（BigInteger）转 double 后应用二进制指数：mantissa * 2^(exp - fracBits)
-            int binaryExp = exp - fracBits;
-            // 对大尾数，BigInteger.doubleValue() 正确舍入到最近的 double。
-            double mantissaDouble = mantissa.doubleValue();
-            // lobject.c lua_strx2number（C strtod）全区间正确舍入：
-            // Math.scalb 单次缩放直接舍入到最近 double，mantissa 精确可表示时
-            // 整体即正确（次正规区 0x1.8p-1075 = 5e-324 也正确）
-            double v = Math.scalb(mantissaDouble, binaryExp);
-            return neg ? -v : v;
-        } catch (NumberFormatException e) {
-            throw new NumberFormatException("malformed hex float");
-        }
+        LuaFloat value = LuaString.parseHexFloatStr(s);
+        if (value == null) throw new NumberFormatException("malformed hex float");
+        return value.v;
     }
 
     private static boolean charsEquals(CharSequence s, String literal) {

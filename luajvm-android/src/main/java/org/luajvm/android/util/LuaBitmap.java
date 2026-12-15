@@ -70,7 +70,7 @@ public final class LuaBitmap {
     public static void load(@NonNull Context context, @NonNull String url, @NonNull ImageView imageView,
                             @Nullable RequestOptions options) {
         var builder = Glide.with(context).load(toGlideModel(url));
-        if (options != null) builder.apply(options);
+        if (options != null) builder = builder.apply(options);
         builder.into(imageView);
     }
 

@@ -19,8 +19,8 @@ import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.luajvm.android.host.LuaActivity;
@@ -57,10 +57,11 @@ public class LuaActivityInstrumentedTest {
     private static LuaActivity activity;
     private static Globals globals;
 
-    @BeforeClass
-    public static void launchOnce() throws Exception {
+    @Before
+    public void launchPage() throws Exception {
         Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         Context target = inst.getTargetContext();
+        LuaApplication.getInstance().awaitAssets();
 
         // 脚本落 filesDir（= luaDir 默认值，域内）
         File script = new File(target.getFilesDir(), SCRIPT);
@@ -81,10 +82,10 @@ public class LuaActivityInstrumentedTest {
         inst.waitForIdleSync();
     }
 
-    @AfterClass
-    public static void finishOnce() {
+    @After
+    public void finishPage() {
         if (activity != null) {
-            activity.finish();
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish);
             activity = null;
         }
         globals = null;
@@ -197,9 +198,14 @@ public class LuaActivityInstrumentedTest {
     public void pageRanEveryProbe() {
         for (String name : new String[]{"import", "layout", "adapter", "override_click",
                 "override_twice", "receiver", "shared_data", "global_data", "json", "file",
-                "timer", "thread"}) {
+                "timer", "thread", "chunk"}) {
             assertFalse("页面应执行 " + name + " 项；实际=" + dumpResult(), globals.get("RESULT").get(name).isnil());
         }
+    }
+
+    @Test
+    public void chunkMatchesVanillaLua() {
+        assertProbePassed("chunk");
     }
 
     @Test

@@ -37,6 +37,6 @@ enum AccessType {
 
     /** 首次访问时回填缓存类型。 */
     static void putIfAbsent(Map<LuaValue, AccessType> cache, LuaValue key, AccessType type) {
-        if (cache.get(key) == null) cache.put(key, type);
+        cache.putIfAbsent(key, type);
     }
 }

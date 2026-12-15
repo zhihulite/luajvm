@@ -962,6 +962,9 @@ public class LuaTable extends LuaValue {
         if (g != null) {
             markValue(g, g, gray);
             markValue(g, g.registry, gray);
+            markValue(g, g.luajavaLib, gray);
+            for (LuaValue wrapper : g.javaClassCache.values()) markValue(g, wrapper, gray);
+            for (LuaValue mt : g.typeMetatables) markValue(g, mt, gray);
             markValue(g, g.running, gray);
             markValue(g, g.STDIN, gray);
             markValue(g, g.STDOUT, gray);
@@ -1113,6 +1116,12 @@ public class LuaTable extends LuaValue {
             case LUA_VUSERDATA: {  // lgc.c: traverseuserdata
                 LuaUserdata userdata = (LuaUserdata) value;
                 markValue(g, userdata.metatable, gray);
+                if (userdata.extraValues != null) {
+                    for (var entry : userdata.extraValues.entrySet()) {
+                        markValue(g, entry.getKey(), gray);
+                        markValue(g, entry.getValue(), gray);
+                    }
+                }
                 LuaValue[] uv = userdata.uservaluesRaw();
                 if (uv != null) for (LuaValue v : uv) markValue(g, v, gray);
                 break;
@@ -1494,7 +1503,7 @@ public class LuaTable extends LuaValue {
         while (i >= 0) {
             Node n = node[i];
             if (n == null) return -1;
-            if (!n.keyisdead() && n.key instanceof LuaInteger ki && ki.toint() == key) return i;
+            if (!n.keyisdead() && n.key instanceof LuaInteger ki && ki.v == key) return i;
             if (n.vempty() && !n.keyisdead()) return -1;
             i = n.next;
         }

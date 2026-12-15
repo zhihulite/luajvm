@@ -1,6 +1,7 @@
 // java-only 门禁：进程级缓存的 ClassLoader 分层判据（JavaMethod.cacheable）。
 package org.luajvm.test;
 
+import org.luajvm.bind.JavaLib;
 import org.luajvm.bind.Platform;
 import org.luajvm.core.Globals;
 
@@ -63,6 +64,9 @@ public final class LoaderCacheTest {
         // ---- 3) 以引擎 loader 为 parent 的子 loader：必须不收（判别力核心）----
         ChildLoader child = new ChildLoader(engineLoader);
         Class<?> childClass = child.defineProbe();
+        JavaLib.forGlobals(g).classLoaders.add(child);
+        g.execute("local name = '" + childClass.getName() + "' "
+                + "assert(rawequal(import(name), luajava.bindClass(name)))");
         check(childClass.getClassLoader() == child,
                 "前置：探针类必须真由子 loader 定义（否则本组空转）");
         check(!call(cacheable, childClass),

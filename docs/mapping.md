@@ -21,15 +21,15 @@
 | ldebug.c | `core.LuaErrors` | C的luaG_runerror立即调用luaG_addinfo；Java拆runError/runErrorWithInfo两方法，runErrorWithInfo在构造错误时立即添加源码位置 |
 | ldo.c | `core.LuaError` | C用longjmp传播错误，CallInfo链在longjmp后仍存活；Java用RuntimeException，finally块会在xpcall的catch前弹出DebugFrame，因此创建错误时快照CallInfo视图(savedStack) |
 | ldo.c | `vm.LuaCall` | instanceof替代ttypetag switch \| Varargs桥接precallC \| nCcalls/nny拆分 |
-| ldump.c | `vm.LuaChunk` | OutputStream/InputStream 替代 ZIO, ArrayList 替代 luaM_reallocvector, RuntimeException 替代 longjmp |
+| ldump.c | `vm.LuaChunk` | 字节流与数组替代 ZIO，HashMap 和 ArrayList 分别索引写出和读入的字符串。 |
 | lfunc.c | `core.LuaCClosure` | Java没有lua_CFunction函数指针；C函数体通过LuaFunction子类/override承载，upvalue槽位按CClosure保存。 |
 | lfunc.c | `core.UpVal` | parentStack+slot 替代 TValue* 指针；UpVal 非 GC 对象（C 是 GCObject 带 marked） -；luaF_closeupval 的 nw2black+barrier(L,uv,slot) 简化为 barrier(value) |
 | lgc.c | `core.LuaGC` | gray/grayAgain 用侵入式 GrayList 链表（LuaValue.gclist 作 next 指针）对齐 C 的 g->gray 链表 |
 | linit.c | `LuaStandard` | — |
 | linit.c | `vm.LuaPlatform` | bareGlobals=lua_newstate, standardGlobals+=luaL_openlibs |
-| liolib.c | `lib.IoFile` | RandomAccessFile/InputStream/OutputStream 替代 FILE*；手动写缓冲替代 setvbuf；正则解析数字替代 luaO_str2num；静态列表跟踪句柄 |
+| liolib.c | `lib.IoFile` | RandomAccessFile/InputStream/OutputStream 替代 FILE*；手动写缓冲替代 setvbuf；静态列表跟踪句柄 |
 | liolib.c | `lib.IoLib` | RandomAccessFile/InputStream/OutputStream 代替 FILE*；LuaUserdata 代替 luaL_Stream；ProcessBuilder 代替 popen；Globals.STDIN/STDOUT 代替全局默认文件；共享 metatable/methods 表（对齐 C 的 createmeta/luaL_setmetatable） |
-| llex.c | `compiler.Lexer` | Token独立类代替SemInfo联合体; switch/length分派关键字; 手动解析十六进制浮点数; HashMap代替anchorstr; ls.fs/ls.dyd移至Lexer消除this.fs歧义; StringBuilder代替MBuffer; save()用ISO-8859-1保留0-255字节 |
+| llex.c | `compiler.Lexer` | Token独立类代替SemInfo联合体; switch/length分派关键字; HashMap代替anchorstr; ls.fs/ls.dyd移至Lexer消除this.fs歧义; StringBuilder代替MBuffer; save()用ISO-8859-1保留0-255字节 |
 | lmathlib.c | `lib.MathLib` | java.lang.Math 代替 C 数学库；frexp/ldexp 用 Double.doubleToLongBits 位操作；xoshiro256** 代替 rand()；randomseed 双种子；pushnumint 实现 lua_numbertointeger 语义 |
 | lmem.c | `core.LuaGC` | gray/grayAgain 用侵入式 GrayList 链表（LuaValue.gclist 作 next 指针）对齐 C 的 g->gray 链表 |
 | loadlib.c | `lib.PackageLib` | 不支持动态加载.so/.dll(loadlib返回absent); c_searcher仅搜索不加载; loadFile代替luaL_loadfilex; ProcessHandle代替argv[0]; InputStream探测代替fopen |
@@ -68,7 +68,7 @@
 | ltablib.c | `lib.TableLib` | 内部类闭包代替 luaL_Reg；geti/seti 复刻 lua_geti/lua_seti 语义；LuaBuffer 代替 luaL_Buffer；int 索引代替 ptrdiff_t |
 | ltm.c | `core.Metamethod` | luaT_callTM/luaT_trybinTM/luaT_callorderTM在LuaVM.java中实现（栈操作版本）；缺少maskflags缓存掩码和gfasttm; ordinal()对应LuaTable.flags位号 |
 | ltm.c | `vm.LuaIndex` | instanceof+rawget 判断非 tag 系统; rawset 写入非 luaH_finishset; 无移动式 GC 无需锚定表；finishGet 的 val 在 C 是 StkId 指针（目标寄存器），Java 用 int resSlot 直写目标栈位，；避免 JIT 缓存栈数组读取问题；luaG_typeerror 用 stackSlot（原始表位置）给错误信息 |
-| lundump.c | `vm.LuaChunk` | OutputStream/InputStream 替代 ZIO, ArrayList 替代 luaM_reallocvector, RuntimeException 替代 longjmp |
+| lundump.c | `vm.LuaChunk` | 字节流与数组替代 ZIO，HashMap 和 ArrayList 分别索引写出和读入的字符串。 |
 | lutf8lib.c | `lib.Utf8Lib` | byte[]代替const char*; encodeUTF8手动实现(Java String不适合无效序列); isCont/isContByte重复(C只有iscont) |
 | lutf8lib.c | `lib.Utf8Support` | byte[]替代const char*; int[] result替代指针参数; long处理码点 |
 | lvm.c | `vm.LuaArith` | instanceof 分派非 ttypetag switch; long 溢出回绕与 C unsigned 一致；C 用 op_arith/op_arithf 宏(intarith/numarith)分派, Java 用 switch/方法分派；C 的 luaV_mod 用 l_castS2U 检查异号, Java 用 (m^b)<0 功能等价（Java long 有符号） |
@@ -86,6 +86,7 @@
 | `aux_upvalue` | `LuaCClosure#upvalue` |
 | `lua_createtable` | `LuaValue#tableOf` |
 | `lua_getmetatable` | `LuaBoolean#getmetatable` |
+| `lua_getmetatable` | `BaseLib#metatableOf` |
 | `lua_isstring` | `LuaString#isstring` |
 | `lua_pcallk` | `BaseLib#errfuncRef` |
 | `lua_pcallk` | `BaseLib#isMainThread` |
@@ -112,6 +113,7 @@
 | `luaL_checknumber` | `LuaErrors#checkDouble` |
 | `luaL_checknumber` | `LuaNumber#checknumber` |
 | `luaL_error` | `LuaErrors#error` |
+| `luaL_error` | `LuaErrors#errorObject` |
 | `luaL_execresult` | `OsLib#execResult` |
 | `luaL_getmetafield` | `StringLib#getMetaField` |
 | `luaL_len` | `TableLib#luaLLen` |
@@ -443,6 +445,7 @@
 | `abslineinfo` | `LuaChunk#n` |
 | `checkNumInfo` | `LuaChunk#checkNumInfo` |
 | `checkNumInfoFloat` | `LuaChunk#checkNumInfoFloat` |
+| `dumpString` | `LuaChunk#dumpString` |
 | `lineinfo` | `LuaChunk#loadInt` |
 | `lineinfo` | `LuaChunk#n` |
 | `locvars` | `LuaChunk#loadInt` |
@@ -457,7 +460,6 @@
 | `luaU_dumpNumber` | `LuaChunk#dumpNumber` |
 | `luaU_dumpNumber` | `LuaChunk#writeNumInfo` |
 | `luaU_dumpSize` | `LuaChunk#dumpSize` |
-| `luaU_dumpString` | `LuaChunk#dumpString` |
 | `luaU_dumpVarint` | `LuaChunk#dumpVarint` |
 
 ### lfunc.c
@@ -585,6 +587,8 @@
 
 | C 函数 | Java 位置 |
 |---|---|
+| `L_MAXLENNUM` | `IoFile#max` |
+| `RN` | `IoFile#NumberReader` |
 | `aux_close` | `IoFile#close` |
 | `checkHandle` | `IoLib#checkHandle` |
 | `createmeta` | `IoLib#createmeta` |
@@ -614,11 +618,15 @@
 | `iotmpfile` | `IoLib#iotmpfile` |
 | `iotype` | `IoLib#iotype` |
 | `iowrite` | `IoLib#iowrite` |
+| `l_seeknum` | `IoLib#getInteger` |
 | `luaL_Stream` | `IoFile#IoFileHandle` |
 | `luaL_checkudata` | `IoLib#checkfile` |
 | `luaopen_io` | `IoLib#call` |
+| `nextc` | `IoFile#nextc` |
 | `read_line` | `IoFile#readLine` |
 | `read_number` | `IoFile#readNumber` |
+| `readdigits` | `IoFile#readDigits` |
+| `test2` | `IoFile#test2` |
 | `tofile` | `IoLib#unwrapHandle` |
 
 ### llex.c
@@ -721,6 +729,7 @@
 |---|---|
 | `LUA_IDSIZE` | `LuaDebug#LUA_IDSIZE` |
 | `intarith` | `LuaArith#rawIntArith` |
+| `l_str2int` | `LuaString` |
 | `luaO_ceillog2` | `CodeGen#ceilLog2` |
 | `luaO_chunkid` | `Lexer#chunkId` |
 | `luaO_chunkid` | `LuaDebug#chunkid` |
@@ -738,6 +747,7 @@
 | `getudatamem` | `LuaValue#touserdata` |
 | `iscollectable` | `LuaValue#iscollectable` |
 | `isvararg` | `Prototype#isVararg` |
+| `l_isfalse` | `FlatIFor` |
 | `l_isfalse` | `LuaBoolean#toboolean` |
 | `luaC_checkGC` | `LuaClosure` |
 | `luaF_newproto` | `Parser#commitProtoMem` |
@@ -1082,10 +1092,10 @@
 | `str_find_aux` | `StringPattern#strFindAux` |
 | `str_format` | `StringFormat` |
 | `str_format` | `StringLib#FormatFn` |
-| `str_format` | `StringFormat#LuaError` |
 | `str_format` | `StringFormat#append` |
 | `str_format` | `StringFormat#checkDouble` |
 | `str_format` | `StringFormat#checkLong` |
+| `str_format` | `StringFormat#errorObject` |
 | `str_format` | `StringFormat#sprintfFloat` |
 | `str_format` | `StringFormat#validateFormatSpec` |
 | `str_gmatch` | `StringLib#GmatchFn` |
@@ -1265,6 +1275,7 @@
 | `checkHeader` | `LuaChunk#checkHeader` |
 | `error` | `LuaChunk#error` |
 | `loadDebug` | `LuaChunk#loadInt` |
+| `loadString` | `LuaChunk#loadString` |
 | `luaU_undump` | `LuaChunk` |
 | `luaU_undump` | `LuaChunk#loadByte` |
 | `luaU_undump` | `LuaChunk#undump` |
@@ -1377,12 +1388,16 @@
 
 | Java 类 | 说明 |
 |---|---|
+| `bind.AccessType` | 索引分派缓存键 |
+| `bind.BindCaches` | 绑定层缓存分层判据 |
 | `bind.Coercion` | Lua/Java 类型强制转换 |
+| `bind.DebugFrameAccessor` | 调试帧附加字段的绑定访问 |
+| `bind.ExecutableBinding` | 可执行反射成员的公共基类 |
 | `bind.InvokeSupport` | 反射调用统一入口（纯 Method.invoke / Field.get-set，不含 MethodHandle） |
 | `bind.JavaBinding` | 纯 Java 实现的绑定包装标记 |
 | `bind.JavaCall` | Java <-> Lua 双向调用的便捷封装（bind 层互操作） |
 | `bind.JavaClass` | Java类反射绑定 |
-| `bind.JavaCollection` | Lua 表式访问 Java 集合/数组/Map（无 C 对应） |
+| `bind.JavaCollection` | Java 数组、List 与 Map 的索引和迭代协议 |
 | `bind.JavaConstructor` | Java构造器反射绑定 |
 | `bind.JavaLib` | Java库注册 |
 | `bind.JavaMethod` | Java 方法反射绑定 |
@@ -1402,7 +1417,7 @@
 | `spi.Loggers` | 日志 SPI 的静态持有者 |
 | `spi.LuaConfig` | Lua配置SPI |
 | `spi.LuaJavaContext` | Lua/Java上下文 |
-| `tools.LuacCompiler` | 批量预编译工具（luac.c 的等价物，供构建期把 .lua 编成 .luac）。 |
+| `tools.LuacCompiler` | 逐文件预编译 x.lua 到同目录 x.luac，供 require 按模块加载。 |
 | `vm.CFnCallStats` | C 函数 callOnStack 命中率探针（-Dluajvm.countcfn=true） |
 | `vm.FlatArith` | 扁平算术核（免装箱） - long/double 寄存器直算，对齐 LuaVM.op_arith 快路径 |
 | `vm.FlatIFor` | 数值 for（OP_FORPREP/FORLOOP）整循环扁平化执行器（无 C 对应）。 |

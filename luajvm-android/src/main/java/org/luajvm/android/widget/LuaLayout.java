@@ -476,41 +476,45 @@ public class LuaLayout {
     }
 
     private ResourceRef resolveResource(LuaValue value, String fieldName) {
-        var kind = "styleAttr".equals(fieldName) || (value.isstring() && value.toJavaString().charAt(0) == '?')
+        String ref = value.isstring() ? value.toJavaString().trim() : "";
+        var kind = "styleAttr".equals(fieldName) || ref.startsWith("?")
                 ? ResourceRef.Kind.ATTR : ResourceRef.Kind.STYLE;
         if (value.isnil()) return new ResourceRef(0, kind);
         if (value.isnumber()) return new ResourceRef(value.toint(), kind);
         if (!value.isstring()) {
-            mLuaContext.sendMsg("loadlayout: " + fieldName + " requires resource id or string, got " + value.typeName());
+            if (mLuaContext != null)
+                mLuaContext.sendMsg("loadlayout: " + fieldName + " requires resource id or string, got " + value.typeName());
             return new ResourceRef(0, kind);
         }
 
-        var ref = value.toJavaString().trim();
         if (ref.isEmpty() || "nil".equals(ref)) return new ResourceRef(0, kind);
 
         // 尝试直接解析为数字
 
         int parsedInt = tryParseInt(ref, Integer.MIN_VALUE);
         if (parsedInt != Integer.MIN_VALUE) return new ResourceRef(parsedInt, kind);
-        var cacheKey = fieldName + "|" + kind.name() + "|" + ref;
+        var cacheKey = mContext.getPackageName() + "|" + kind.name() + "|" + ref;
         var cached = RESOURCE_CACHE.get(cacheKey);
         if (cached != null) return cached;
         int resolved = resolveResourceId(ref, kind);
-        if (resolved == 0)
+        if (resolved == 0 && mLuaContext != null)
             mLuaContext.sendMsg("loadlayout: cannot resolve " + fieldName + " resource '" + ref + "'");
         var result = new ResourceRef(resolved, kind);
         RESOURCE_CACHE.put(cacheKey, result);
         return result;
     }
 
+    // Lua 脚本在运行时传入资源类型和名称，宿主包及系统包共用此入口。
     @SuppressLint("DiscouragedApi")
+    private int lookupResource(String name, String type, boolean framework) {
+        return mContext.getResources().getIdentifier(name, type,
+                framework ? "android" : mContext.getPackageName());
+    }
+
     private int resolveResourceId(String ref, ResourceRef.Kind kind) {
-        var normalized = ref;
-        if (normalized.startsWith("?attr/")) normalized = normalized.substring(6);
-        else if (normalized.startsWith("?android:attr/"))
-            normalized = "android:" + normalized.substring(14);
-        else if (normalized.charAt(0) == '?') normalized = normalized.substring(1);
-        else if (normalized.charAt(0) == '@') normalized = normalized.substring(1);
+        String normalized = ref.startsWith("?") || ref.startsWith("@") ? ref.substring(1) : ref;
+        boolean framework = normalized.startsWith("android:");
+        if (framework) normalized = normalized.substring("android:".length());
         int slashIndex = normalized.indexOf('/');
         String typeName, entryName;
         if (slashIndex >= 0) {
@@ -521,10 +525,7 @@ public class LuaLayout {
             entryName = normalized;
         }
 
-        boolean isAndroid = typeName.startsWith("android:");
-        var cleanType = typeName.replace("android:", "");
-        var cleanName = entryName.replace("android:", "");
-        return mContext.getResources().getIdentifier(cleanName, cleanType, isAndroid ? "android" : mContext.getPackageName());
+        return lookupResource(entryName, typeName, framework);
     }
 
     /**
@@ -543,10 +544,9 @@ public class LuaLayout {
         var name = body.substring(slash + 1);
         boolean isAndroid = type.startsWith("android:");
         if (isAndroid) type = type.substring(8);
-        int resId = mContext.getResources().getIdentifier(name, type,
-                isAndroid ? "android" : mContext.getPackageName());
+        int resId = lookupResource(name, type, isAndroid);
         if (resId == 0) {
-            mLuaContext.sendMsg("loadlayout: unknown resource '" + ref + "'");
+            if (mLuaContext != null) mLuaContext.sendMsg("loadlayout: unknown resource '" + ref + "'");
             return null;
         }
         Object result = switch (type) {
@@ -567,12 +567,7 @@ public class LuaLayout {
 
         var cached = mThemeCache.get(ref);
         if (cached != null) return cached;
-        var attrName = ref.substring(1);
-        if (attrName.startsWith("attr/")) attrName = attrName.substring(5);
-        else if (attrName.startsWith("android:attr/")) attrName = attrName.substring(13);
-        if (attrName.isEmpty()) return null;
-        boolean isAndroid = ref.contains("android:");
-        @SuppressLint("DiscouragedApi") int attrId = mContext.getResources().getIdentifier(attrName, "attr", isAndroid ? "android" : mContext.getPackageName());
+        int attrId = resolveResourceId(ref, ResourceRef.Kind.ATTR);
         if (attrId == 0) return null;
         var outValue = new TypedValue();
         if (!mContext.getTheme().resolveAttribute(attrId, outValue, true)) return null;
@@ -951,8 +946,15 @@ public class LuaLayout {
                 mViewMap.put(id, view);
                 env.set(value, view);
             }
-            case "text" -> view.set("text", value.tostring());
-            case "hint" -> view.set("hint", value.tostring());
+            case "text", "hint" -> {
+                LuaValue text = value.tostring();
+                String ref = text.toJavaString();
+                if (ref.startsWith("@string/") || ref.startsWith("@android:string/")) {
+                    Object resolved = resolveResourceReference(ref);
+                    if (resolved instanceof String s) text = LuaValue.valueOf(s);
+                }
+                view.set(key, text);
+            }
             case "textSize" -> setTextSize(view, value);
             case "textStyle" -> setTextStyle(view, value);
             case "scaleType" -> setScaleType(view, value);

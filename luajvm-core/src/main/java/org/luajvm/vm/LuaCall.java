@@ -31,21 +31,14 @@ public final class LuaCall {
 
     // C：ldo.c : luaD_call
     // Java：从被调用对象或参数显式取得所属 Lua 状态。
-    private static Globals ownerOf(LuaValue value) {
-        if (value instanceof LuaFunction function) return function.ownerGlobals;
-        if (value instanceof LuaTable table) return table.ownerGlobals;
-        if (value instanceof LuaThread thread) return thread.l_G;
-        return null;
-    }
-
     private static Globals ownerGlobals(LuaValue target, Varargs args) {
-        Globals targetGlobals = ownerOf(target);
+        Globals targetGlobals = LuaValue.ownerOf(target);
         if (targetGlobals != null) return targetGlobals;
         if (args != null) {
             for (int i = 1; i <= args.narg(); i++) {
                 LuaValue value = args.arg(i);
                 if (value instanceof Globals globals) return globals;
-                Globals valueGlobals = ownerOf(value);
+                Globals valueGlobals = LuaValue.ownerOf(value);
                 if (valueGlobals != null) return valueGlobals;
             }
         }
@@ -259,7 +252,8 @@ public final class LuaCall {
                 }
                 ci.top = func + 1 + fsize;
                 CallInfo.savepc(ci, 0);
-                ci.callstatus |= CallInfo.CIST_TAIL;
+                ci.callstatus = (ci.callstatus & ~CallInfo.MAX_CCMT)
+                        | (status & CallInfo.MAX_CCMT) | CallInfo.CIST_TAIL;
                 L.top = func + narg1;
                 return -1;
             } else if (funcVal instanceof LuaFunction fn) {

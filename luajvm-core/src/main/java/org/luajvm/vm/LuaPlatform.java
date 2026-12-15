@@ -133,8 +133,8 @@ public final class LuaPlatform {
     }
 
     private static LuaValue fParserBytes(Globals g, byte[] data, String chunkname, String mode) {
-        boolean modeHasBinary = (mode == null) || mode.indexOf('b') >= 0 || mode.isEmpty();
-        boolean modeHasText = (mode == null) || mode.indexOf('t') >= 0 || mode.isEmpty();
+        boolean modeHasBinary = mode == null || mode.indexOf('b') >= 0;
+        boolean modeHasText = mode == null || mode.indexOf('t') >= 0;
         boolean fileLoad = chunkname != null && (chunkname.startsWith("@") || chunkname.equals("=stdin"));
         ChunkPrefix prefix = fileLoad ? preprocessFileChunk(data) : new ChunkPrefix(0, false);
         int first = prefix.index < data.length ? (data[prefix.index] & 0xFF) : -1;

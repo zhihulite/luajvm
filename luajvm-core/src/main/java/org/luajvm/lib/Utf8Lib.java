@@ -200,9 +200,7 @@ public class Utf8Lib extends LuaFunction {
     static final class len extends LuaFunction {
         @Override
         public Varargs call(Varargs args) {
-            LuaValue arg = args.arg1();
-            if (arg.isnil()) return LuaValue.NONE;
-            LuaString s = arg.checkstring();
+            LuaString s = args.checkstring(1);
             int len = s.rawlen();
 
             long posi = uPosrelat(args.arg(2).isnil() ? 1 : LuaErrors.checkLong(args, 2), len);
@@ -225,7 +223,7 @@ public class Utf8Lib extends LuaFunction {
                 posi += cpLen[0];
                 n++;
             }
-            return varargsOf(LuaInteger.valueOf(n), LuaValue.NIL);
+            return LuaInteger.valueOf(n);
         }
     }
 

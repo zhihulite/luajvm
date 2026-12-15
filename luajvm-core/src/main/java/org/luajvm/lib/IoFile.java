@@ -1,5 +1,5 @@
 // ref: liolib.c
-// diff: RandomAccessFile/InputStream/OutputStream 替代 FILE*；手动写缓冲替代 setvbuf；正则解析数字替代 luaO_str2num；静态列表跟踪句柄
+// diff: RandomAccessFile/InputStream/OutputStream 替代 FILE*；手动写缓冲替代 setvbuf；静态列表跟踪句柄
 package org.luajvm.lib;
 
 import org.luajvm.core.LuaErrors;
@@ -17,17 +17,15 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
+import java.util.Arrays;
 public final class IoFile {
     // C：luaconf.h:LUAL_BUFFERSIZE（默认 16*sizeof(void*)*sizeof(lua_Number)=1024，测试版
     //   ltests.h 覆盖为 23），liolib.c:f_setvbuf
     // java diff: C 编译期 #define -> Java 系统属性可配置（-Dluajvm.buffersize=23 对齐测试版）
     public static final int LUAL_BUFFERSIZE =
             Integer.getInteger("luajvm.buffersize", 16 * 8 * 8);
-    private static final Pattern LUA_NUMBER_PREFIX = Pattern.compile(
-            "[+-]?(?:(?:0[xX](?:(?:[0-9a-fA-F]+(?:\\.[0-9a-fA-F]*)?)|(?:\\.[0-9a-fA-F]+))(?:[pP][+-]?[0-9]+)?)|(?:(?:[0-9]+(?:\\.[0-9]*)?)|(?:\\.[0-9]+))(?:[eE][+-]?[0-9]+)?)");
+    // liolib.c: L_MAXLENNUM — 每个进程启动时读取一次，默认最多读取 200 个数字字符。
+    private static final int MAX_NUMBER_LENGTH = Math.max(1, Integer.getInteger("luajvm.maxlennum", 200));
     /**
      * 当前**打开**的文件句柄。
      *
@@ -206,35 +204,32 @@ public final class IoFile {
             }
             LuaValue[] results = new LuaValue[n];
             for (int i = 1; i <= n; i++) {
+                if (i > 1 && results[i - 2].isnil()) return LuaValue.varargsOf(Arrays.copyOf(results, i - 1));
                 LuaValue arg = args.arg(i);
-                if (arg.isnumber()) {
-                    int len = arg.checkint();
+                if (arg.type() == LuaValue.TNUMBER) {
+                    long len = LuaErrors.checkLong(args, i);
+                    if (len < 0 || len > Integer.MAX_VALUE - 8)
+                        throw LuaErrors.errorObject("not enough memory");
                     if (len == 0) {
                         results[i - 1] = isEof() ? LuaValue.NIL : LuaString.newStr("");
                         continue;
                     }
-                    byte[] buf = new byte[len];
+                    byte[] buf = new byte[(int) len];
                     int read = readBytes(buf);
-                    results[i - 1] = read >= 0 ? LuaString.newLstr(buf, 0, Math.max(read, 0)) : LuaValue.NIL;
+                    results[i - 1] = read >= 0 ? LuaString.newLstr(buf, 0, read) : LuaValue.NIL;
                     continue;
                 }
-
-                String mode = arg.optJavaString("l");
-                if (mode.startsWith("*")) mode = mode.substring(1);
-                mode = switch (mode) {
-                    case "all" -> "a";
-                    case "line" -> "l";
-                    case "number" -> "n";
-                    default -> mode;
-                };
-                switch (mode) {
-                    case "l" -> results[i - 1] = readLine(false);
-                    case "L" -> results[i - 1] = readLine(true);
-                    case "a" -> {
+                if (!arg.isstring()) LuaErrors.typeError(i, args, "string");
+                String mode = arg.toJavaString();
+                int pos = mode.startsWith("*") ? 1 : 0;
+                switch (pos < mode.length() ? mode.charAt(pos) : 0) {
+                    case 'l' -> results[i - 1] = readLine(false);
+                    case 'L' -> results[i - 1] = readLine(true);
+                    case 'a' -> {
                         byte[] all = readAllRemaining();
                         results[i - 1] = LuaString.newLstr(all, 0, all.length);
                     }
-                    case "n" -> results[i - 1] = readNumber();
+                    case 'n' -> results[i - 1] = readNumber();
                     default -> {
                         LuaErrors.argError(i, "invalid format");
                         results[i - 1] = LuaValue.NIL;
@@ -269,13 +264,20 @@ public final class IoFile {
 
         // liolib.c: f_seek
         public Varargs seek(String whence, int offset) throws IOException {
+            return seek(whence, (long) offset);
+        }
+
+        // liolib.c: f_seek
+        public Varargs seek(String whence, long offset) throws IOException {
+            if (whence != null && !whence.equals("set") && !whence.equals("cur") && !whence.equals("end"))
+                LuaErrors.argError(2, "invalid option '" + whence + "'");
             flushWriteBuffer();
             invalidateReadBuffer();  // java-only: discard read-ahead so raf position = logical position
             if (raf != null) {
                 long pos = switch (whence != null ? whence : "cur") {
                     case "set" -> offset;
-                    case "cur" -> raf.getFilePointer() + offset;
-                    case "end" -> raf.length() + offset;
+                    case "cur" -> Math.addExact(raf.getFilePointer(), offset);
+                    case "end" -> Math.addExact(raf.length(), offset);
                     default -> offset;
                 };
                 raf.seek(pos);
@@ -283,10 +285,10 @@ public final class IoFile {
             }
             if (!(in instanceof SeekableInputStream sis))
                 return LuaErrors.error("stream is not seekable");
-            int pos = switch (whence != null ? whence : "cur") {
+            long pos = switch (whence != null ? whence : "cur") {
                 case "set" -> offset;
-                case "cur" -> (int) (sis.position()) + offset;
-                case "end" -> (int) (sis.size()) + offset;
+                case "cur" -> Math.addExact(sis.position(), offset);
+                case "end" -> Math.addExact(sis.size(), offset);
                 default -> offset;
             };
             sis.seek(pos);
@@ -434,147 +436,86 @@ public final class IoFile {
         }
 
         // liolib.c: read_number
-        // java diff: 快路径直接扫读缓冲 + 先试 tonumber 再 regex
+        // java diff: 读缓冲内的完整十进制数字可直接转换，其余按 RN 逐字节消费。
         private LuaValue readNumber() throws IOException {
-            // 跳过空白（快速字节检查）
             int c;
             do {
                 c = readByte();
             } while (c >= 0 && isSpaceByte(c));
             if (c < 0) return LuaValue.NIL;
-            // 快路径：在当前读缓冲中扫描记号
-            int tokenStart = readBufferPos - 1;  // c's position
-            int tokenEnd = tokenStart + 1;
-            while (tokenEnd < readBufferLen && !isSpaceByte(readBuffer[tokenEnd] & 0xFF)) {
-                tokenEnd++;
-            }
-            if (tokenEnd < readBufferLen) {
-                // 记号完全在缓冲内
-                int tokenLen = tokenEnd - tokenStart;
-                if (tokenLen > 0 && tokenLen <= 200) {
-                    // 超快路径：简单整数解析（零对象创建）
-                    LuaValue n = tryParseIntFromBuffer(tokenStart, tokenLen);
-                    if (n == null) {
-                        // 浮点快路径：非十六进制记号试 Double.parseDouble，
-                        // 避免 LuaString 创建 + scannumber 多次扫描开销
-                        n = tryParseDoubleFromBuffer(tokenStart, tokenLen);
-                    }
-                    if (n == null) {
-                        // 从缓冲走通用 tonumber（处理十六进制、边界情形）
-                        n = LuaString.newLstr(readBuffer, tokenStart, tokenLen).tonumber();
-                    }
-                    if (!n.isnil()) {
-                        readBufferPos = tokenEnd;
-                        return n;
-                    }
+            int start = readBufferPos - 1;
+            int end = start;
+            while (end < readBufferLen && end - start < MAX_NUMBER_LENGTH
+                    && !isSpaceByte(readBuffer[end] & 0xff)) end++;
+            if (end < readBufferLen && isSpaceByte(readBuffer[end] & 0xff)) {
+                LuaValue number = tryParseIntFromBuffer(start, end - start);
+                if (number == null) number = tryParseDoubleFromBuffer(start, end - start);
+                if (number != null) {
+                    readBufferPos = end;
+                    return number;
                 }
-                // 快解析失败，走带 regex 的慢路径
-                String token = new String(readBuffer, tokenStart, tokenLen, StandardCharsets.ISO_8859_1);
-                readBufferPos = tokenEnd;
-                return readNumberFromToken(token);
             }
-            // 慢路径：记号跨过当前缓冲边界
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            baos.write(c);
-            // 排空剩余缓冲
-            while (readBufferPos < readBufferLen) {
-                baos.write(readBuffer[readBufferPos++]);
+
+            NumberReader rn = new NumberReader(c);
+            int count = 0;
+            boolean hex = false;
+            rn.test2('-', '+');
+            if (rn.test2('0', '0')) {
+                if (rn.test2('x', 'X')) hex = true;
+                else count = 1;
             }
-            // 继续从文件读取
-            while (true) {
+            count += rn.readDigits(hex);
+            if (rn.test2('.', '.')) count += rn.readDigits(hex);
+            if (count > 0 && (hex ? rn.test2('p', 'P') : rn.test2('e', 'E'))) {
+                rn.test2('-', '+');
+                rn.readDigits(false);
+            }
+            if (rn.c >= 0) unreadByte();
+            if (rn.n == 0 || rn.buff[0] == 0) return LuaValue.NIL;
+            return LuaString.newLstr(rn.buff, 0, rn.n).tonumber();
+        }
+
+        // liolib.c: RN — 保留一个前瞻字节。
+        private final class NumberReader {
+            final byte[] buff = new byte[MAX_NUMBER_LENGTH];
+            int c;
+            int n;
+
+            NumberReader(int first) {
+                c = first;
+            }
+
+            // liolib.c: nextc
+            boolean nextc() throws IOException {
+                if (n >= buff.length) {
+                    buff[0] = 0;
+                    return false;
+                }
+                buff[n++] = (byte) c;
                 c = readByte();
-                if (c < 0) break;
-                if (isSpaceByte(c)) {
-                    unreadByte();
-                    break;
-                }
-                baos.write(c);
+                return true;
             }
-            String token = baos.toString(StandardCharsets.ISO_8859_1);
-            return readNumberFromToken(token);
+
+            // liolib.c: test2
+            boolean test2(int a, int b) throws IOException {
+                return (c == a || c == b) && nextc();
+            }
+
+            // liolib.c: readdigits
+            int readDigits(boolean hex) throws IOException {
+                int count = 0;
+                while ((hex ? hexDigit(c) >= 0 : c >= '0' && c <= '9') && nextc()) count++;
+                return count;
+            }
         }
 
-        // java-only: readNumber 的 regex 慢路径（处理边界情形）
-        private LuaValue readNumberFromToken(String token) throws IOException {
-            int invalidPrefix = invalidForcedNumberPrefix(token);
-            if (invalidPrefix > 0) {
-                unreadBytes(token.length() - invalidPrefix);
-                return LuaValue.NIL;
-            }
-            Matcher matcher = LUA_NUMBER_PREFIX.matcher(token);
-            if (matcher.lookingAt()) {
-                int len = matcher.end();
-                if (len > 200) {
-                    unreadBytes(token.length() - 200);
-                    return LuaValue.NIL;
-                }
-                LuaValue n = LuaString.newStr(token.substring(0, len)).tonumber();
-                if (!n.isnil()) {
-                    unreadBytes(token.length() - len);
-                    return n;
-                }
-            }
-            int consume = invalidNumberConsume(token);
-            unreadBytes(token.length() - consume);
-            return LuaValue.NIL;
-        }
-
-        // java-only
-        private int invalidForcedNumberPrefix(String token) {
-            int i = 0;
-            if (i < token.length() && (token.charAt(i) == '+' || token.charAt(i) == '-')) i++;
-            if (i + 1 < token.length() && token.charAt(i) == '0' && (token.charAt(i + 1) == 'x' || token.charAt(i + 1) == 'X') &&
-                    (i + 2 >= token.length() || hexDigit(token.charAt(i + 2)) < 0)) {
-                return i + 2;
-            }
-            int j = i;
-            while (j < token.length() && Character.isDigit(token.charAt(j))) j++;
-            if (j > i && j + 1 < token.length() && token.charAt(j) == '.' &&
-                    (token.charAt(j + 1) == 'e' || token.charAt(j + 1) == 'E') &&
-                    (j + 2 >= token.length() || !isExponentTail(token, j + 2))) {
-                return j + 2;
-            }
-            return 0;
-        }
-
-        // java-only
-        private boolean isExponentTail(String token, int i) {
-            if (i < token.length() && (token.charAt(i) == '+' || token.charAt(i) == '-')) i++;
-            return i < token.length() && Character.isDigit(token.charAt(i));
-        }
-
-        // java-only
-        private int invalidNumberConsume(String token) {
-            if (token.isEmpty()) return 0;
-            char c0 = token.charAt(0);
-            if ((c0 == '+' || c0 == '-') &&
-                    (token.length() < 2 || (!Character.isDigit(token.charAt(1)) && token.charAt(1) != '.')))
-                return 1;
-            if (c0 == '.' && (token.length() < 2 || !Character.isDigit(token.charAt(1))))
-                return 1;
-            if (token.length() >= 2 && token.charAt(0) == '0' && (token.charAt(1) == 'x' || token.charAt(1) == 'X')) {
-                if (token.length() < 3 || hexDigit(token.charAt(2)) < 0) return 2;
-            }
-            int i = 0;
-            while (i < token.length()) {
-                char c = token.charAt(i);
-                if (Character.isDigit(c) || c == '.' || c == '+' || c == '-' ||
-                        c == 'e' || c == 'E' || c == 'p' || c == 'P' ||
-                        c == 'x' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-                    i++;
-                } else break;
-            }
-            return i;
-        }
-
-        // java-only
-        private int hexDigit(char c) {
+        // java-only: 文件数字只接受 ASCII 十六进制字符。
+        private int hexDigit(int c) {
             if (c >= '0' && c <= '9') return c - '0';
             if (c >= 'a' && c <= 'f') return c - 'a' + 10;
             if (c >= 'A' && c <= 'F') return c - 'A' + 10;
             return -1;
         }
-
         // java-only
         private int readByte() throws IOException {
             if (readBufferPos >= readBufferLen) {
@@ -618,20 +559,6 @@ public final class IoFile {
         }
 
         // java-only
-        private void unreadBytes(int n) throws IOException {
-            if (n <= 0) return;
-            if (n <= readBufferPos) {
-                readBufferPos -= n;
-            } else if (raf != null) {
-                // java diff: n > readBufferPos，必须把 raf 回退到 logical_pos - n
-                long logicalPos = raf.getFilePointer() - (readBufferLen - readBufferPos);
-                readBufferPos = 0;
-                readBufferLen = 0;
-                raf.seek(Math.max(0, logicalPos - n));
-            }
-        }
-
-        // java-only
         private int readBytes(byte[] buf) throws IOException {
             int total = 0;
             // 先排空读缓冲
@@ -642,11 +569,12 @@ public final class IoFile {
                 total = toCopy;
             }
             // 缓冲排空后仍需更多数据，直接从文件读取
-            if (total < buf.length) {
+            while (total < buf.length) {
                 int n;
                 if (raf != null) n = raf.read(buf, total, buf.length - total);
                 else n = in.read(buf, total, buf.length - total);
-                if (n > 0) total += n;
+                if (n <= 0) break;
+                total += n;
             }
             return total == 0 ? -1 : total;
         }
@@ -677,7 +605,7 @@ public final class IoFile {
         private boolean isEof() throws IOException {
             if (readBufferPos < readBufferLen) return false;
             if (raf != null) return raf.getFilePointer() >= raf.length();
-            return false;
+            return !fillReadBuffer();
         }
 
         // java-only
