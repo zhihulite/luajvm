@@ -937,7 +937,8 @@ public class LuaLayout {
 
     private void handleAttribute(String key, LuaValue value, JavaObject view, LuaTable env, LuaValue params, String idStr) {
         switch (key) {
-            case "style", "styleAttr", "styleRes", "theme", "padding" -> {
+            case "style", "styleAttr", "styleRes", "theme", "padding", "paddingLeft", "paddingTop",
+                    "paddingRight", "paddingBottom", "paddingStart", "paddingEnd" -> {
             }
             case "id" -> {
                 String id = value.toJavaString();
@@ -1332,8 +1333,16 @@ public class LuaLayout {
                     }
                 }
             }
-            if (hasPadding) {
-                JavaCall.callLua(view.getJavaMethod("setPadding"), left, top, right, bottom);
+            var start = layout.get("paddingStart");
+            var end = layout.get("paddingEnd");
+            View target = view.touserdata(View.class);
+            if (!start.isnil() || !end.isnil()) {
+                boolean rtl = target.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+                int startPx = start.isnil() ? (rtl ? right : left) : toPixelValue(start);
+                int endPx = end.isnil() ? (rtl ? left : right) : toPixelValue(end);
+                target.setPaddingRelative(startPx, top, endPx, bottom);
+            } else if (hasPadding) {
+                target.setPadding(left, top, right, bottom);
             }
         } catch (Exception e) {
             mLuaContext.sendError("loadlayout padding error " + (idStr != null ? "[" + idStr + "]" : ""), e);

@@ -69,6 +69,41 @@ public class EngineInstrumentedTest {
     }
 
     @Test
+    public void layoutResolvesRelativePaddingInBothDirections() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            LuaLayout loader = new LuaLayout(context);
+            LuaTable layout = new LuaTable();
+            layout.set(1, Coercion.toLua(engine.getLuaState(), View.class));
+            layout.set("padding", LuaValue.valueOf(7));
+            layout.set("paddingTop", LuaValue.valueOf(11));
+            layout.set("paddingStart", LuaValue.valueOf(19));
+            View partial = (View) loader.load(layout).checkuserdata();
+            assertTrue(partial.isPaddingRelative());
+            assertEquals(19, partial.getPaddingStart());
+            assertEquals(7, partial.getPaddingEnd());
+            assertEquals(11, partial.getPaddingTop());
+            assertEquals(7, partial.getPaddingBottom());
+
+            layout.set("paddingEnd", LuaValue.valueOf(3));
+            layout.set("paddingLeft", LuaValue.valueOf(5));
+            View view = (View) loader.load(layout).checkuserdata();
+            view.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            assertEquals(19, view.getPaddingLeft());
+            assertEquals(3, view.getPaddingRight());
+            view.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            assertEquals(3, view.getPaddingLeft());
+            assertEquals(19, view.getPaddingRight());
+
+            layout.set("paddingStart", LuaValue.NIL);
+            layout.set("paddingEnd", LuaValue.NIL);
+            View physical = (View) loader.load(layout).checkuserdata();
+            physical.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            assertEquals(5, physical.getPaddingLeft());
+            assertEquals(7, physical.getPaddingRight());
+        });
+    }
+
+    @Test
     public void layoutResolvesFrameworkAttributeAndEmptyStyle() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
             LuaLayout loader = new LuaLayout(context);

@@ -16,7 +16,13 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.luajvm.android.runtime.LuaConfig;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 同步 HTTP 的真网测试：请求 example.com。
@@ -65,11 +71,26 @@ public class SyncHttpInstrumentedTest {
 
     /** HEAD 应有状态码且无正文（或空正文），不得因缺 body 而抛。 */
     @Test
-    public void headHasStatusWithoutBody() {
-        HttpCore.HttpResult r = SyncHttp.head(URL);
-        assertEquals("HEAD 应返回 200", 200, r.code);
-        assertTrue("HEAD 不应有正文，实际长度=" + (r.text == null ? -1 : r.text.length()),
-                r.text == null || r.text.isEmpty());
+    public void headHasStatusWithoutBody() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            FutureTask<String> request = new FutureTask<>(() -> {
+                try (var socket = server.accept()) {
+                    socket.setSoTimeout(5000);
+                    var in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String line = in.readLine();
+                    while (!in.readLine().isEmpty()) { }
+                    String response = "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n";
+                    socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+                    return line;
+                }
+            });
+            new Thread(request, "head-test").start();
+            HttpCore.HttpResult r = SyncHttp.head("http://127.0.0.1:" + server.getLocalPort() + "/probe");
+            assertEquals("HEAD /probe HTTP/1.1", request.get(5, TimeUnit.SECONDS));
+            assertEquals("HEAD 应返回 200", 200, r.code);
+            assertTrue("HEAD 不应有正文", r.text == null || r.text.isEmpty());
+        }
     }
 
     /** 响应头须能取到：contentType 与 headers 表都不得为空。 */

@@ -56,7 +56,7 @@ dependencies {
 implementation 'io.github.zhihulite:luajvm-core:VERSION'
 ```
 
-其中 `VERSION` 是本分支的发布版本号（当前为 `1.0.2`）。
+其中 `VERSION` 是本分支的发布版本号（当前为 `1.0.3`）。
 
 ### Android 传递依赖
 

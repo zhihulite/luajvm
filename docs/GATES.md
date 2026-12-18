@@ -100,6 +100,8 @@ JUnit 转发到各自 `main()`——它们零 `System.exit`、全走 `AssertionE
 
 ### Android 平台检查
 
+`EngineInstrumentedTest.layoutResolvesRelativePaddingInBothDirections` 验证布局表的 `paddingStart`、`paddingEnd`、单侧回退及 RTL 方向切换。只给物理边时，`paddingLeft` 和 `paddingRight` 保持固定。
+
 `LuaLayout` 统一处理脚本运行时传入的资源名。`lookupResource` 的 `getIdentifier`
 调用局部豁免 `DiscouragedApi`，设备用例核对系统属性和应用字符串资源的实际 ID 或文本。
 分层检查识别 AGP 生成的 `R` 和 `R$string` 类，根包业务类仍受依赖规则约束。

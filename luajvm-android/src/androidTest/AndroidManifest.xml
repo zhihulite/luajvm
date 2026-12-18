@@ -24,6 +24,7 @@
 
     <application
         android:name="org.luajvm.android.LuaApplication"
+        android:supportsRtl="true"
         android:usesCleartextTraffic="true">
         <activity
             android:name="org.luajvm.android.host.LuaActivity"
