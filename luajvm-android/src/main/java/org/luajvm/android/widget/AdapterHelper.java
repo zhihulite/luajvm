@@ -62,7 +62,8 @@ public final class AdapterHelper {
             switch (value) {
                 case Bitmap bmp -> imageView.setImageBitmap(bmp);
                 case String path -> Glide.with(imageView)
-                        .load(LuaBitmap.toGlideModel(path)).into(imageView);
+                        .load(LuaBitmap.toGlideModel(path))
+                        .apply(LuaBitmap.localSignature(path)).into(imageView);
                 case Drawable d -> imageView.setImageDrawable(d);
                 case Number num -> imageView.setImageResource(num.intValue());
                 case null, default -> { }

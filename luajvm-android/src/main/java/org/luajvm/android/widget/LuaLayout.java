@@ -1111,10 +1111,12 @@ public class LuaLayout {
                     // 请求绑定目标 View：View 复用时 Glide 以目标为准顶掉旧请求，
                     //   不会把旧图打进复用的 View。into(ImageView) 断言主线程，
                     //   Lua 工作线程上构造 layout 时走下面的 CustomTarget 路径
-                    Glide.with(imageView).load(LuaBitmap.toGlideModel(src)).into(imageView);
+                    Glide.with(imageView).load(LuaBitmap.toGlideModel(src))
+                            .apply(LuaBitmap.localSignature(src)).into(imageView);
                     return;
                 }
                 Glide.with(androidView).load(LuaBitmap.toGlideModel(src))
+                        .apply(LuaBitmap.localSignature(src))
                         .into(new CustomTarget<Drawable>() {
                     @Override
                     public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {

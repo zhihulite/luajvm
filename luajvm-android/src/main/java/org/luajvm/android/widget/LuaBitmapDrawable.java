@@ -121,7 +121,8 @@ public class LuaBitmapDrawable extends Drawable implements LuaGcable {
                 invalidateSelf();
             }
         };
-        mRequestManager.load(LuaBitmap.toGlideModel(path)).into(mTarget);
+        mRequestManager.load(LuaBitmap.toGlideModel(path))
+                .apply(LuaBitmap.localSignature(path)).into(mTarget);
     }
 
     /** 文件名是否是 {@code *.9.png} 形态（大小写不敏感）。 */

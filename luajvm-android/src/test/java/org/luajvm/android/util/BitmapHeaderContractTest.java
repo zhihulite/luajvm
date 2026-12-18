@@ -38,6 +38,9 @@ public class BitmapHeaderContractTest {
     /** 实参已经过统一包装。 */
     private static final String WRAPPER = "toGlideModel";
 
+    /** 字符串加载点应带的本地文件缓存签名。 */
+    private static final String SIGNATURE = "localSignature";
+
     /**
      * 只接受本地模型的加载点：实参类型本身排除了远程 URL（File / 资源 id），
      * 带请求头没有意义。列白名单而不是放宽正则 —— 新增加载点必须显式归类。
@@ -101,6 +104,39 @@ public class BitmapHeaderContractTest {
         }
         assertTrue("这些文件含 Glide 加载点但不在 GLIDE_FILES 清单里（漏守）: " + missing,
                 missing.isEmpty());
+    }
+
+    /**
+     * 每个字符串模型的加载点都必须带 {@code localSignature}：Glide 对本地文件只按路径取
+     * 缓存键，覆盖安装后同路径文件被替换，磁盘缓存仍命中旧解码结果。
+     */
+    @Test
+    public void everyStringLoadSiteCarriesLocalSignature() throws IOException {
+        List<String> offenders = new ArrayList<>();
+        int checked = 0;
+        for (String rel : GLIDE_FILES) {
+            String text = Files.readString(MAIN.resolve(rel), StandardCharsets.UTF_8);
+            Matcher entry = GLIDE_ENTRY.matcher(text);
+            while (entry.find()) {
+                int end = text.indexOf(';', entry.start());
+                String stmt = end < 0 ? text.substring(entry.start())
+                        : text.substring(entry.start(), end);
+                Matcher load = LOAD_ARG.matcher(stmt);
+                if (!load.find()) continue;
+                String arg = load.group(1).trim();
+                if (arg.isEmpty() || LOCAL_ONLY_ARGS.contains(arg)) continue;
+                checked++;
+                if (!stmt.contains(SIGNATURE)) {
+                    long line = 1 + text.substring(0, entry.start()).chars()
+                            .filter(c -> c == '\n').count();
+                    offenders.add(rel + ":" + line + " load(" + arg + ")");
+                }
+            }
+        }
+        assertTrue("前置：应扫到字符串模型的加载点（实测 " + checked + " 处）", checked > 0);
+        assertTrue("字符串加载点必须带 LuaBitmap." + SIGNATURE + "，否则本地文件替换后"
+                + "磁盘缓存不失效（实测 " + offenders.size() + " 处缺失）: " + offenders,
+                offenders.isEmpty());
     }
 
     /** 本地路径不得被判为远程 —— {@code new URL("/sdcard/a.png")} 会抛。 */

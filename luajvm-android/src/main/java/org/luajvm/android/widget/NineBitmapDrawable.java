@@ -155,6 +155,7 @@ public class NineBitmapDrawable extends Drawable implements LuaGcable {
             return Glide.with(LuaApplication.getInstance())
                     .asBitmap()
                     .load(LuaBitmap.toGlideModel(path))
+                    .apply(LuaBitmap.localSignature(path))
                     .submit()
                     .get();
         } catch (Exception e) {

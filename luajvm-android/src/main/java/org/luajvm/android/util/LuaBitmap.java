@@ -17,6 +17,7 @@ import com.bumptech.glide.request.FutureTarget;
 import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.transition.Transition;
+import com.bumptech.glide.signature.ObjectKey;
 
 import java.io.File;
 import java.util.Map;
@@ -69,13 +70,13 @@ public final class LuaBitmap {
 
     public static void load(@NonNull Context context, @NonNull String url, @NonNull ImageView imageView,
                             @Nullable RequestOptions options) {
-        var builder = Glide.with(context).load(toGlideModel(url));
+        var builder = Glide.with(context).load(toGlideModel(url)).apply(localSignature(url));
         if (options != null) builder = builder.apply(options);
         builder.into(imageView);
     }
 
     public static void load(@NonNull Context context, @NonNull File file, @NonNull ImageView imageView) {
-        Glide.with(context).load(file).into(imageView);
+        Glide.with(context).load(file).apply(localSignature(file.getAbsolutePath())).into(imageView);
     }
 
     // ==================== 获取 Bitmap ====================
@@ -88,6 +89,7 @@ public final class LuaBitmap {
         Glide.with(context)
                 .asBitmap()
                 .load(toGlideModel(url))
+                .apply(localSignature(url))
                 .into(new CustomTarget<Bitmap>() {
                     @Override
                     public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> transition) {
@@ -136,6 +138,7 @@ public final class LuaBitmap {
         FutureTarget<Bitmap> target = Glide.with(context.getApplicationContext())
                 .asBitmap()
                 .load(toGlideModel(url))
+                .apply(localSignature(url))
                 .submit();
 
         try {
@@ -149,15 +152,15 @@ public final class LuaBitmap {
     // ==================== 预加载与缓存 ====================
 
     public static void preload(@NonNull Context context, @NonNull String url) {
-        Glide.with(context).load(toGlideModel(url)).preload();
+        Glide.with(context).load(toGlideModel(url)).apply(localSignature(url)).preload();
     }
 
     public static void preload(@NonNull Context context, @NonNull String url, int width, int height) {
-        Glide.with(context).load(toGlideModel(url)).preload(width, height);
+        Glide.with(context).load(toGlideModel(url)).apply(localSignature(url)).preload(width, height);
     }
 
     public static void downloadOnly(@NonNull Context context, @NonNull String url) {
-        Glide.with(context).downloadOnly().load(toGlideModel(url)).preload();
+        Glide.with(context).downloadOnly().load(toGlideModel(url)).apply(localSignature(url)).preload();
     }
 
     public static void clearMemoryCache(@NonNull Context context) {
@@ -228,6 +231,21 @@ public final class LuaBitmap {
             builder.addHeader(entry.getKey(), entry.getValue());
         }
         return new GlideUrl(path, builder.build());
+    }
+
+    /**
+     * 本地文件的缓存签名。
+     *
+     * <p>Glide 对本地文件只按路径建磁盘缓存键（{@code FileLoader} 用 {@code ObjectKey(file)}），
+     * 不含修改时间与内容：覆盖安装后同路径文件被整体替换，磁盘缓存仍命中旧解码结果。
+     * 签名取 {@code lastModified:length}，文件一旦重写缓存即作废；远程 URL 返回
+     * {@code NONE}，保持按 URL 取键的既有行为。
+     */
+    public static RequestOptions localSignature(@Nullable String path) {
+        if (path == null || isRemote(path)) return new RequestOptions();
+        File file = new File(path);
+        if (!file.exists()) return new RequestOptions();
+        return new RequestOptions().signature(new ObjectKey(file.lastModified() + ":" + file.length()));
     }
 
     // ==================== 回调接口 ====================
