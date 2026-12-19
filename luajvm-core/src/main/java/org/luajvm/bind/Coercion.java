@@ -43,26 +43,9 @@ public final class Coercion {
     public static final int SCORE_UNCOERCIBLE = 0x10000;
     static final JavaToLuaCoercion arrayCoercion = new ArrayToLuaCoercion();
 
-    // ===================================================================
-    // java-only: 两张 Class->Adapter 缓存按 ClassLoader 可回收性分两层，
-    //            起因是实测到的 ClassLoader 泄漏。
-    //
-    // 问题：进程级只增不减的 Class->Adapter 表，键是 Class；Class 强引用其
-    //   ClassLoader => 收下自定义 loader（Android 热重载/插件化）加载的类后，
-    //   该 loader 及其全部类永久无法回收。WeakHashMap 救不了：ObjectCoercion 等
-    //   是 record，targetType 字段就是键，而 WeakHashMap 的 entry 对值持强引用
-    //   => 键恒可达（Javadoc 明确警告此形态）。
-    //
-    // 分层判据 JavaMethod.cacheable(c)：loader 为 null（bootstrap）或 platform/app
-    //   loader——与进程同生命周期，强引用无害。
-    //   第一层（可缓存）-> 无锁 ConcurrentHashMap，覆盖基元类、Object.class、
-    //     全部 JDK 类及宿主应用自身的类；
-    //   第二层（自定义 loader）-> 弱键 + 弱值，取锁，仅热重载/插件化场景命中。
-    //
-    // 第二层取锁可接受：toJava 热路径只传 Object.class 与基元类（全在第一层）；
-    //   其他类仅经 MemberSupport.ParamInfo 构造进入，ParamInfo 把 Adapter 存进
-    //   自己的字段 => 每方法一次，是冷路径。
-    // ===================================================================
+    // java-only: 两张 Class->Adapter 缓存按 ClassLoader 可回收性分两层（判据 JavaMethod.cacheable）：
+    //   进程同寿 loader 的类 -> 无锁 ConcurrentHashMap；自定义 loader 的类 -> 弱键 + 弱值并取锁
+    //   （Class 强引用其 loader，强持会让自定义 loader 永久无法回收）。
 
     /** loader 不可回收的类（基元/装箱/Object/JDK/宿主应用类）-> Adapter。强持无害。 */
     static final Map<Object, Object> LUA_TO_JAVA_COERCIONS = new ConcurrentHashMap<>();

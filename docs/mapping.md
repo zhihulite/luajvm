@@ -25,7 +25,6 @@
 | lfunc.c | `core.LuaCClosure` | Java没有lua_CFunction函数指针；C函数体通过LuaFunction子类/override承载，upvalue槽位按CClosure保存。 |
 | lfunc.c | `core.UpVal` | parentStack+slot 替代 TValue* 指针；UpVal 非 GC 对象（C 是 GCObject 带 marked） -；luaF_closeupval 的 nw2black+barrier(L,uv,slot) 简化为 barrier(value) |
 | lgc.c | `core.LuaGC` | gray/grayAgain 用侵入式 GrayList 链表（LuaValue.gclist 作 next 指针）对齐 C 的 g->gray 链表 |
-| linit.c | `LuaStandard` | — |
 | linit.c | `vm.LuaPlatform` | bareGlobals=lua_newstate, standardGlobals+=luaL_openlibs |
 | liolib.c | `lib.IoFile` | RandomAccessFile/InputStream/OutputStream 替代 FILE*；手动写缓冲替代 setvbuf；静态列表跟踪句柄 |
 | liolib.c | `lib.IoLib` | RandomAccessFile/InputStream/OutputStream 代替 FILE*；LuaUserdata 代替 luaL_Stream；ProcessBuilder 代替 popen；Globals.STDIN/STDOUT 代替全局默认文件；共享 metatable/methods 表（对齐 C 的 createmeta/luaL_setmetatable） |
@@ -1388,6 +1387,7 @@
 
 | Java 类 | 说明 |
 |---|---|
+| `LuaStandard` | 装配层（= linit.c）是唯一同时认识"状态"和"全部标准库"的地方，独立成包，与 C 的分层一致： |
 | `bind.AccessType` | 索引分派缓存键 |
 | `bind.BindCaches` | 绑定层缓存分层判据 |
 | `bind.Coercion` | Lua/Java 类型强制转换 |
@@ -1403,7 +1403,7 @@
 | `bind.JavaMethod` | Java 方法反射绑定 |
 | `bind.JavaObject` | Java对象Lua包装 |
 | `bind.MemberSupport` | 成员访问辅助 |
-| `bind.Platform` | luajava 宿主绑定的标准 Globals 工厂（兼容入口，保持公开 API 不变） |
+| `bind.Platform` | 含 luajava 的标准 Globals 工厂入口 |
 | `core.ContSupport` | jdk.internal.vm.Continuation 的反射适配层（协程第三模式的底座）。 |
 | `core.LuaInteger` | v 保持 final —— JVM 标量替换/TLAB 使短命 LuaInteger 近乎免费 |
 | `core.LuaStates` | 活动 Globals 的中立登记表。 |
@@ -1421,9 +1421,9 @@
 | `vm.CFnCallStats` | C 函数 callOnStack 命中率探针（-Dluajvm.countcfn=true） |
 | `vm.FlatArith` | 扁平算术核（免装箱） - long/double 寄存器直算，对齐 LuaVM.op_arith 快路径 |
 | `vm.FlatIFor` | 数值 for（OP_FORPREP/FORLOOP）整循环扁平化执行器（无 C 对应）。 |
-| `vm.FlatTFor` | TFOR（泛型 for pairs/ipairs）循环扁平化执行器（无 C 对应）。 |
+| `vm.FlatTFor` | TFOR（泛型 for pairs/ipairs）循环扁平化执行器（无 C 对应）；数值 for 由 FlatIFor |
 
-- `luajvm-android` 模块整体为平台绑定层（AGENTS.md 规定无文件头要求），Lua 可见面契约见 AGENTS.md「改名硬约束」。
+- `luajvm-core-android` 只在 `org/luajvm/android/compat` 下放 Android 兼容代码（协程线程实现与超版本 API 替代），无文件头要求。
 - 门禁任务与判据见 docs/GATES.md。
 
 ## 四、再生成

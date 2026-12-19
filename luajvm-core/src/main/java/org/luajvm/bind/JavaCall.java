@@ -67,7 +67,7 @@ public final class JavaCall {
 
     /**
      * java-only：构造 Java 对象（等价 Lua 侧 {@code Cls(args...)}），供宿主 Java 代码
-     * （{@code LuaLayout} 的 View 构造等）使用。
+     * 构造对象（如 View）使用。
      *
      * <p>相对 {@code LuaCall.call(javaClass, args...)} 省掉的是
      * {@code precall -> tryfuncTM}（{@code __call} 元方法查找 + 栈移位）

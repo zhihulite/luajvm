@@ -50,7 +50,7 @@ public final class LuaCall {
         // java diff: 库函数创建的闭包（如 table.sort 比较器 SortFn）所属表不携带
         // ownerGlobals，可能为 null；回退 runningGlobalsForGC()（仅取活动/运行状态，
         // 进程内仅一个时取单例，避免跨线程误取）建立 CI 链，否则 getfuncname 看不到
-        // 外层 sort C 帧，报错名从 "table.sort" 退化为 "sort"（errors.lua:150 回归）。
+        // 外层 sort C 帧，报错名从 "table.sort" 退化为 "sort"（errors.lua:150）。
         return g != null ? g : LuaTable.runningGlobalsForGC();
     }
 
@@ -379,7 +379,7 @@ public final class LuaCall {
         // ldo.c:  -  C 检查栈总容量 stack_last-stack < BASIC_STACK_SIZE 才 growstack（不依赖 grow 结果）。
         // java diff: Java 的 L.stack_last 即栈总容量；不能用剩余空间（stack_last-top）判断——
         //   finalizer 调用点可能栈满（cstack.lua:105），按剩余判断会跳过 finalizer
-        //   致对象积压、GC 误回收（"non-closable" 回归）。
+        //   致对象积压、GC 误回收。
         if (L.stack_last < LuaThread.BASIC_STACK_SIZE) {
             LuaVM.growStack(L, LuaThread.BASIC_STACK_SIZE, 0);
         }
@@ -399,7 +399,7 @@ public final class LuaCall {
     // -- java compat: Varargs入口 (C无对应) ----------------------
 
     // java-only: Varargs 入口共用收尾 - 结果打包成 Varargs 后退回 top 并清槽（C 留栈由调用方 pop）。
-    //   不退 top 则宿主反复调用下栈永不收缩，滞留槽还会钉死返回值。门禁 HostCallStackBoundTest。
+    //   不退 top 则宿主反复调用下栈永不收缩，滞留槽还会钉死返回值。
     private static Varargs packResultsAndPop(LuaThread L, int func) {
         int nres = L.top - func;
         if (nres <= 0) return LuaValue.NONE;
@@ -432,14 +432,14 @@ public final class LuaCall {
 
     // java-only: 宿主边界（最外层）入口的错误恢复，对齐 ldo.c luaD_pcall 恢复段（ci/allowhook
     //   复位 -> luaD_closeprotected 关 TBC -> 退栈 -> shrinkstack）。不恢复则 top/ci/CallInfo
-    //   链随失败调用无界增长、错误链对象被滞留槽钉死（门禁 HostCallStackBoundTest 错误路径段）。
+    //   链随失败调用无界增长、错误链对象被滞留槽钉死。
     private static LuaError recoverUnprotected(LuaThread L, int func, CallInfo oldCi,
             byte oldAllowhook, LuaError e) {
         // java diff: CloseSelf 必须穿透到 runCoroutine，状态由它统一收尾（C 用 longjmp 跳过中间 setjmp）
         if (e instanceof LuaThread.CloseSelf) return e;
         // 非最外层（引擎内经本入口调 Lua，如 callclosemethod/元方法/库回调）必须原样穿透，
         //   交由外层 pcall/resume 保护点恢复（对齐 C 的 longjmp 越过中间 luaD_call）；
-        //   在此恢复会毁掉 xpcall traceback 与 __close 重试（locals.lua "in metamethod 'close'" 回归）。
+        //   在此恢复会毁掉 xpcall traceback 与 __close 重试。
         if (oldCi != L.base_ci) return e;
         // ci 复位后 CallInfo 会被后续调用重用，traceback 须先定格
         e.ensureSnapshot();

@@ -18,11 +18,8 @@ import java.lang.reflect.Method;
 final class InvokeSupport {
 
     /**
-     * java-only：A/B 开关 —— {@code -Dluajvm.bindfastcall=false} 时 bind 层内部的
-     * Java-&gt;Java 调用走完整 Lua 调用协议（{@code LuaCall.callLua}）。
-     *
-     * <p>与反射机制无关，只决定"调纯 Java 绑定包装时是否建 Lua 调用帧"。
-     * 见 {@code LuaCall.callJavaBinding}。
+     * java-only：{@code -Dluajvm.bindfastcall=false} 时 bind 层内部的 Java→Java 调用
+     * 走完整 Lua 调用协议（{@code LuaCall.callLua}），见 {@code LuaCall.callJavaBinding}。
      */
     static final boolean FAST_CALL =
             System.getProperty("luajvm.bindfastcall") == null

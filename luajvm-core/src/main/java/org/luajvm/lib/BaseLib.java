@@ -134,7 +134,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     }
 
     // spi.BaseLibrary: tostringFn  -  暴露 tostring 函数对象（宿主 print 要用，见
-    //   luajvm-android 的 lib/print）。
+    //   宿主自己实现的 print）。
     @Override
     public LuaValue tostringFn() {
         return tostring;
@@ -247,8 +247,8 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     // java-only: 预编译字节码开关，默认关闭  -  开启后 loadFile 优先尝试同名 .luac
     //   兄弟文件（x.lua -> x.luac），命中则走 LuaChunk.undump。探测不碰 package.path，
     //   覆盖 loadfile/dofile/Globals.loadfile 三个不经 searchpath 的入口。
-    // -Dluajvm.luac=true 设 JVM 初值；Android 宿主无命令行，由 LuaEngine.init 编程调
-    //   setLuacPreferred(true)。volatile：设置在主线程，加载可能在 worker 线程。
+    // -Dluajvm.luac=true 设 JVM 初值；Android 宿主无命令行，由宿主编程调 setLuacPreferred(true)。
+    //   volatile：设置在主线程，加载可能在 worker 线程。
     private static volatile boolean luacPreferred = Boolean.getBoolean("luajvm.luac");
     private static final String LUAC_SUFFIX = ".luac";
 
@@ -260,7 +260,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
     /**
      * 开关预编译字节码优先加载。
      *
-     * <p>Android 宿主（{@code LuaEngine.init}）在装配阶段调用；JVM 侧也可用
+     * <p>Android 宿主无命令行，在装配阶段调用；JVM 侧也可用
      * {@code -Dluajvm.luac=true} 设初值。关闭时 {@code loadFile} 全走源码路径。
      */
     public static void setLuacPreferred(boolean enabled) {
@@ -871,7 +871,7 @@ public final class BaseLib extends LuaFunction implements BaseLibrary {
         // java-only: callOnStack  -  lbaselib.c luaB_pcall（对齐 lua_pcallk 的栈内协议）：
         //   参数已在栈上 func+1..func+narg，把 func+1 当新调用基址就地调用，免去两趟 Varargs 打包。
         // 铁律：不支持的形态必须在开调前挡掉；一旦开调，catch 到的错误一律就地转 false+errObj ——
-        //   return -1 交回退路径重跑在递归 pcall 下按深度指数爆炸（官方套件实测挂死）。
+        //   return -1 交回退路径重跑在递归 pcall 下按深度指数爆炸。
         @Override
         public int callOnStack(LuaThread L, int func, int narg) {
             if (!LuaFunction.LIB_CALLONSTACK) return -1;

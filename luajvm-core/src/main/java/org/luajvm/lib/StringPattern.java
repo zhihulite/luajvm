@@ -36,7 +36,7 @@ public final class StringPattern {
             ThreadLocal.withInitial(() -> new MatchState());
     private static final ThreadLocal<ArrayDeque<MatchState>> MS_GSUB_FREELIST =
             ThreadLocal.withInitial(ArrayDeque::new);
-    // java-only: A/B 开关  -  -Dluajvm.mspool=false 禁用池化（基线对照用），默认开启
+    // java-only: -Dluajvm.mspool=false 禁用池化（默认开启）
     private static final boolean MS_POOL_ENABLED =
             Boolean.parseBoolean(System.getProperty("luajvm.mspool", "true"));
     // lstrlib.c: lmemfind
@@ -148,8 +148,7 @@ public final class StringPattern {
     }
 
     // lstrlib.c: matchClass
-    // java diff: Character.toLowerCase/isLowerCase 换成 ASCII 直接比较 - Lua pattern 类
-    //   恒为 ASCII 字母（a-z 正向 / A-Z 反向），无需 Unicode 处理，省掉 JDK 方法调用开销。
+    // java diff: 用 ASCII 直接比较 - Lua pattern 类恒为 ASCII 字母（a-z 正向 / A-Z 反向）。
     static int matchClass(int c, int cl) {
         int res;
         // java diff: ASCII toLowerCase = 大写 +32，非大写原样
@@ -495,7 +494,6 @@ public final class StringPattern {
         byte[] patBytes = p.contents;
         // java-only: 单实例池（strFindAux 不调用用户代码、不重入，无需 try/finally）
         //   C 在栈帧上分配 MatchState（零堆开销）；Java 用单实例 ThreadLocal 复用，免去每次分配 int[32]
-        //   A/B 开关：-Dluajvm.mspool=false 回退到每次 new（基线对照）
         MatchState ms = acquireFindMS();
         ms.prepstate(srcBytes, ls, patBytes, lp);
         // java-only: try/finally 仅为退出时清掉 src/pat 引用——ms 是 ThreadLocal 常驻
@@ -864,7 +862,7 @@ public final class StringPattern {
                         int cs = ms.captureInit[capIdx];
                         int cl = ms.captureLen[capIdx];
                         // lstrlib.c: get_onecapture —— 仅未闭合捕获报错；位置捕获在替换串
-                        // 里合法（写位置数字，pm.lua:174 实测 '12o 56o'）
+                        // 里合法（写出位置数字）
                         if (cl == CAP_UNFINISHED) {
                             throw LuaErrors.errorObject("unfinished capture");
                         }

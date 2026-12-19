@@ -23,13 +23,12 @@ import java.util.Arrays;
 import org.luajvm.core.LuaErrors;
 
 public final class StringFormat {
-    // java-only: A/B 开关 - -Dluajvm.fmtopt=false 禁用 format 优化（基线对照用），默认开启
+    // java-only: -Dluajvm.fmtopt=false 禁用 format 优化（默认开启）
     // 优化内容：批量纯文本追加（latin-1 decode + arraycopy 替代逐字符 append）+
     // 内联 width 解析（直接累加替代 Integer.parseInt(substring)）+ 批量 %s 追加
     static final boolean FMT_OPT =
             Boolean.parseBoolean(System.getProperty("luajvm.fmtopt", "true"));
-    // java-only: A/B 开关 - -Dluajvm.fmtbytebuf=true 启用 ByteBuf 路径，默认 OFF
-    // （默认走 StringBuilder 路径，其已含全部正确性修复）
+    // java-only: -Dluajvm.fmtbytebuf=true 启用 ByteBuf 路径，默认 OFF（走 StringBuilder 路径）
     static final boolean FMT_BYTEBUF =
             Boolean.parseBoolean(System.getProperty("luajvm.fmtbytebuf", "false"));
     // java-only: latin-1 charset 常量，避免每次调用 StandardCharsets.ISO_8859_1 的字段访问
@@ -204,7 +203,7 @@ public final class StringFormat {
                     validateFormatSpec(spec, conv);
                     double d = LuaErrors.checkDouble(args, arg); arg++;
                     // lua55-debug 基线（ltests.h #undef lua_number2strx ⇒ num2straux 回退）：
-                    // 带任意修饰符的 %a/%A 报错；AGENTS 规定 C 行为对照以 lua55-debug 为准
+                    // 带任意修饰符的 %a/%A 报错
                     if (spec.length() > 1) {
                         throw LuaErrors.errorObject("modifiers for format %a/%A not implemented");
                     }
@@ -523,9 +522,8 @@ public final class StringFormat {
         return LuaString.newStr(kind + ": 0x" + Integer.toHexString(System.identityHashCode(v)));
     }
 
-    // ═══════════ C printf 语义的共享冷路径（SB/BB 两路径共用，消灭双路径漂移）═══════════
-    // 仅在「有修饰符或精度」时调用；无修饰符快路径留在各路径内（见各处 perf 注释）。
-    // 全部按 glibc/POSIX 语义实现，期望值经 lua55-debug 对拍（format_align.lua）。
+    // C printf 语义的共享冷路径（SB/BB 两路径共用）。仅在「有修饰符或精度」时调用；
+    // 无修饰符快路径留在各路径内。全部按 glibc/POSIX 语义实现。
 
     /** 从 '%'+flags+width[.prec] 里只取 flag 字符段（宽度数字不是 '0' flag）。 */
     private static String flagsOf(CharSequence spec) {

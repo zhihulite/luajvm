@@ -1,6 +1,5 @@
-// java-only: TFOR（泛型 for pairs/ipairs）循环扁平化执行器（无 C 对应）。
-// 只保留 TFOR 通道；数值 for / while / 自递归等一律走装箱路径，
-// 行为等价由 flatloop_equiv 门禁把关。开关属性名 -Dluajvm.flatloop / -Dluajvm.inlinenext。
+// java-only: TFOR（泛型 for pairs/ipairs）循环扁平化执行器（无 C 对应）；数值 for 由 FlatIFor
+// 处理，其余循环形态走装箱路径。开关 -Dluajvm.flatloop / -Dluajvm.inlinenext。
 //
 // 适用两类标准迭代器：
 //   next（NextMark）：按 node/数组槽序遍历，键惰性物化；

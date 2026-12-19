@@ -59,18 +59,16 @@ public final class LuaGC {
     private static final int GCP_MINORMAJOR = 5;
     private static final int GCP_COUNT = 6;
     // java-only: GCSpropagate 批量大小 - C 每调用 1 对象（propagatemark），Java 批量
-    //   摊薄 dispatch 开销（A/B 开关 -Dluajvm.gcpropbatch=64 恢复批量传播）。
+    //   摊薄 dispatch 开销（-Dluajvm.gcpropbatch 覆盖）。
     private static final int PROPAGATE_BATCH =
             Integer.getInteger("luajvm.gcpropbatch", 64);
     // lgc.c: luaC_checkGC 在 GCdebt > 0 时触发 step
-    // java diff: 基于批量；阈值控制频率。系统属性可覆盖：调大延迟 GC，
-    //   用于复现/回归 finalizer 栈恢复 bug（见 LuaTable.callFinalizers 的 luaD_pcall 对齐注释）
-    // java diff: 默认 512KB
+    // java diff: 基于批量；阈值控制频率，默认 512KB，系统属性可覆盖。
     // java-only: 动态自适应阈值 - 无回收倍增/有回收重置（机制见 setpause）
     static final long BASE_ALLOCATION_GC_THRESHOLD =
             Long.getLong("luajvm.allocationGcThresholdBytes", 512L * 1024L);
     private static final long MAX_ALLOCATION_GC_THRESHOLD = 4L * 1024L * 1024L;  // 4MB cap
-    // java-only: A/B 开关 - -Dluajvm.dynGcThreshold=false 关闭动态阈值调整（基线对照用），默认开启
+    // java-only: -Dluajvm.dynGcThreshold=false 关闭动态阈值调整（默认开启）
     private static final boolean DYN_GC_THRESHOLD =
             System.getProperty("luajvm.dynGcThreshold") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.dynGcThreshold"));
@@ -84,14 +82,12 @@ public final class LuaGC {
             Long.getLong("luajvm.allocationGcWeakActiveThresholdBytes", 1024L * 1024L);
     private static final long ALLOCATION_GC_WEAK_ONLY_THRESHOLD =
             Long.getLong("luajvm.allocationGcWeakOnlyThresholdBytes", 512L * 1024L * 1024L);
-    // java-only: ltests-OFF 分配快速路径开关（A/B 对照：-Dluajvm.allocfast=false）
-    //   ON 且无 ltests 限制（allocCountLimit<0 && 内存限制=默认 && !allocFailNext）时，
-    //   分配入口跳过 firsttry/tryagain - 无限制时 firsttry 恒 true，跳过在语义上等价且省
-    //   每次分配的方法调用开销（对齐 C release build：lmem.c firsttry = callfrealloc）。
+    // java-only: -Dluajvm.allocfast=true|false 分配快速路径开关（默认 true）。ON 且无 ltests 限制
+    //   （allocCountLimit<0 && 内存限制=默认 && !allocFailNext）时分配入口跳过 firsttry/tryagain：
+    //   无限制时 firsttry 恒 true（对齐 C release build：lmem.c firsttry = callfrealloc）。
     private static final boolean ALLOC_FAST_DEFAULT =
             Boolean.parseBoolean(System.getProperty("luajvm.allocfast", "true"));
-    // java-only: firsttry 中 afterGCMem 的运行时开关（默认开，供 A/B 测试）
-    // -Dluajvm.aftergcmem=true|false
+    // java-only: firsttry 中 afterGCMem 的运行时开关（默认开）-Dluajvm.aftergcmem=true|false
     private static final boolean USE_AFTER_GC_MEM =
             Boolean.parseBoolean(System.getProperty("luajvm.aftergcmem", "true"));
     // java-only: 临时插桩计数器（诊断链分配的 O(n^2)）
@@ -464,7 +460,7 @@ public final class LuaGC {
                     return 1;
                 } else {
                     // java diff: C 的 singlestep 每调用传播 1 对象（propagatemark）；
-                    //   Java 批量处理 PROPAGATE_BATCH 个摊薄 dispatch 开销（JFR 依据）。
+                    //   Java 批量处理 PROPAGATE_BATCH 个摊薄 dispatch 开销。
                     int batch = PROPAGATE_BATCH;
                     int steps = 0;
                     while (steps < batch && !s.gray.isEmpty()) {
@@ -1161,7 +1157,7 @@ public final class LuaGC {
     //   有对象回收时重置为基础阈值。对齐 C 的自适应行为（GCdebt 增长慢->GC 少触发；
     //   Java 的 allocationDebt 固定步长需显式自适应）。
     private static void setpause(Globals g) {
-        // java-only: 动态阈值调整（A/B 开关 luajvm.dynGcThreshold，默认开启）
+        // java-only: 动态阈值调整（-Dluajvm.dynGcThreshold，默认开启）
         //   仅增量模式生效 - 分代模式有独立的 minor/major 阈值语义（gengc.lua 依赖
         //   固定的 age 转换 new->survival->old1->old，动态阈值会破坏其断言）。
         if (DYN_GC_THRESHOLD && g.gc.gckind == KGC_INC) {

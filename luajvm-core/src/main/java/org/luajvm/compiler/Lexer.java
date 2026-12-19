@@ -89,9 +89,8 @@ public final class Lexer {
     // ===============================================================
     public static final LuaString ENVN = LuaString.newStr("_ENV");
     // java-only: ThreadLocal 单槽对象池（对齐 C 的 LexState 栈分配零堆开销）：
-    //   跨 load() 复用 Lexer（含 StringBuilder/Tokenx2/Dyndata）；可重入安全
-    //   （obtain/release 严格配对）；不参与 luaM 记账。
-    // java-only: A/B 开关 - 默认 true，-Dluajvm.poollex=false 禁用
+    //   跨 load() 复用 Lexer（含 StringBuilder/Tokenx2/Dyndata）；obtain/release 严格配对，
+    //   可重入安全；不参与 luaM 记账。-Dluajvm.poollex=false 禁用。
     static final boolean POOL_ENABLED =
             System.getProperty("luajvm.poollex") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.poollex"));

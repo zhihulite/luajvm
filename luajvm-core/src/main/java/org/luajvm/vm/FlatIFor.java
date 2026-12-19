@@ -31,7 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 
 public final class FlatIFor {
-    // 总开关：默认开启，-Dluajvm.ifor=false 回退装箱路径（同一份 class 切基线）
+    // 总开关：默认开启，-Dluajvm.ifor=false 回退装箱路径
     public static final boolean ENABLED =
             !"false".equalsIgnoreCase(System.getProperty("luajvm.ifor"));
 

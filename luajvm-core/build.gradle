@@ -189,10 +189,14 @@ publishing {
     }
 }
 
+// 发布门禁：核心测试套件不过不出仓
+tasks.withType(AbstractPublishToMaven).configureEach {
+    dependsOn tasks.named('officialTests'), tasks.named('luajvmTests'), tasks.named('javaApiTests')
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 // 纯 JVM 测试层
-//   判据见 docs/GATES.md 的分层表：读 .java 源码 / .class 常量池 / 只测反射签名与
-//   纯算法的用例留本层；碰真实 Android API 的一律进 luajvm-android 的 androidTest。
+//   全部用例都在桌面 JVM 上跑；碰真实 Android API 的行为由宿主在自己的工程里验证。
 // ══════════════════════════════════════════════════════════════════════════
 
 test {
@@ -341,8 +345,8 @@ tasks.register('javaApiTests', JavaExec) {
     configureClassDirectoryTest(delegate, 'org.luajvm.test.JavaApiContractTest')
 }
 
-// java-only: 预编译字节码的 dump/load 合约。javaApiTests 不覆盖这条路径，而 Hydrogen 的
-//   -PluaMode=luac 正走 undump：strip 后仍可执行、5.5 chunk 头校验都在此。
+// java-only: 预编译字节码的 dump/load 合约。javaApiTests 不覆盖这条路径，而只打字节码的
+//   宿主包正走 undump：strip 后仍可执行、5.5 chunk 头校验都在此。
 tasks.register('chunkTests', JavaExec) {
     group = 'verification'
     description = 'chunk dump/load round-trip、strip 语义与 Lua 5.5 chunk 头校验。'
@@ -552,7 +556,7 @@ tasks.register('coldStartBench', JavaExec) {
     configureClassDirectoryTest(delegate, 'org.luajvm.test.BenchColdStart')
 }
 
-// java-only: 进程级缓存的 ClassLoader 分层判据门禁（2026-08-20）。
+// java-only: 进程级缓存的 ClassLoader 分层判据门禁。
 //   两个方向都钉住：不能漏收（与进程同寿的 loader ⇒ 性能）、不能多收（自定义子 loader ⇒ 泄漏）。
 //   判别力分布见类注释：子 loader 那组在 JVM 有判别力，引擎 loader 那组只在 Android 有。
 tasks.register('loaderCacheTests', JavaExec) {
@@ -561,7 +565,7 @@ tasks.register('loaderCacheTests', JavaExec) {
     configureClassDirectoryTest(delegate, 'org.luajvm.test.LoaderCacheTest')
 }
 
-// java-only: bind 层四条快路径的行为等价 + 内存性质门禁（2026-08-20）。
+// java-only: bind 层四条快路径的行为等价 + 内存性质门禁。
 //   覆盖 strjcache / bindmhlazy / bindfastcall / bindargs；判别力前置内建在用例里
 //   （非 ASCII 的 UTF-8 与 Latin-1 解读必须不同，否则 ASCII 误判的断言是空转的）。
 tasks.register('bindFastPathTests', JavaExec) {
@@ -572,17 +576,16 @@ tasks.register('bindFastPathTests', JavaExec) {
 
 tasks.register('coercionScoreTests', JavaExec) {
     group = 'verification'
-    description = '钉住 Coercion.scoreParams 的重载打分与基元零值精确装箱类型（LuaClassProxy 依赖）。'
+    description = '钉住 Coercion.scoreParams 的重载打分与基元零值精确装箱类型。'
     configureClassDirectoryTest(delegate, 'org.luajvm.test.CoercionScoreTest')
 }
 
-// ── 测试分两层：runCoreTests（纯 JVM）/ runAndroidTests（真机 APK） ─────────────
-//   分层判据是「测试需要什么运行时」，不是「代码属于哪个模块」：
-//   能在纯 JVM 上诚实判定的一律留在本层（秒级、无设备也能跑、可进 check）；
-//   只有真需要 Context/Activity/dexmaker/WebView 的才上 APK（见 docs/GATES.md 分层表）。
+// ── 测试：runCoreTests（纯 JVM） ──────────────────────────────────────────────
+//   判据是「测试需要什么运行时」：能在纯 JVM 上诚实判定的才进门禁
+//   （秒级、无设备也能跑、可进 check）；需要真实 Android 运行时的行为由宿主自行验证。
 tasks.register('runCoreTests') {
     group = 'verification'
-    description = '纯 JVM 全量门禁：lua55-debug 对照、官方测试、Java 绑定测试、Java API、并发、各项驻留门禁，及 android 侧合约门禁与 JVM 单测。'
+    description = '纯 JVM 全量门禁：lua55-debug 对照、官方测试、Java 绑定测试、Java API、并发与各项驻留门禁。'
     dependsOn 'lua55DebugTests', 'officialAllTests', 'officialTests', 'luajvmTests',
             'javaApiTests', 'chunkTests', 'contModeTests', 'concurrencyTests', 'internPressureTests',
             'classInitOrderTests', 'globalsRetentionTests', 'ioHandleLeakTests',
@@ -591,20 +594,7 @@ tasks.register('runCoreTests') {
             'contSupportOffTests', 'contSupportNoExportTests', 'contSupportOnTests',
             'cclosureMarkTests', 'accessCacheBoundTests', 'methodGroupCacheTests', 'hostCallStackBoundTests',
             'gsubPoolCapTests', 'longLivedGlobalsTests', 'bindFastPathTests', 'loaderCacheTests',
-            'coercionScoreTests', 'flatShapeTests', 'coreLayerContractTests',
-            // android 侧四个静态门禁（layer/host/threadEntry/baselineProfile）在
-            //   luajvm-android 的 test 源集，由其 testDebugUnitTest 经 JUnit 包装执行
-            ':luajvm-android:testDebugUnitTest'
-}
-
-// android 侧门禁的手动别名（androidGates = runCoreTests 的 android 子集）。
-//   runCoreTests 本身已含 android 侧且零漏跑：android 源码未改动时 compile/单测均
-//   UP-TO-DATE、三个合约门禁各 1-2s（实测整体 +2s）；改动 android 时这些成本
-//   本来就是必须支付的验证。单独跑 android 侧用 androidGates 即可。
-tasks.register('androidGates') {
-    group = 'verification'
-    description = 'android 侧纯 JVM 门禁手动别名：layer/host/threadEntry/baselineProfile 合约 + 平台层单测。'
-    dependsOn ':luajvm-android:testDebugUnitTest'
+            'coercionScoreTests', 'flatShapeTests', 'coreLayerContractTests'
 }
 
 check.dependsOn 'runCoreTests'

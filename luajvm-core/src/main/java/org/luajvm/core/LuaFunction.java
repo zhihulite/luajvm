@@ -10,9 +10,8 @@ public abstract class LuaFunction extends LuaValue {
     // 仅函数保存状态归属；普通标量 LuaValue 不携带 Globals。
     public Globals ownerGlobals;
 
-    // java-only: A/B 开关 - -Dluajvm.libcallonstack=false 禁用库函数 callOnStack 优化
-    //   （ConcatFn/GsubFn/GmatchFn/SelectFn/SortFn/PrintFn），用于 wall-time A/B 对照。
-    //   不影响既有已验证的 callOnStack 覆盖（InsertFn/ByteFn/FindFn 等）。
+    // java-only: -Dluajvm.libcallonstack=false 禁用库函数 callOnStack 优化
+    //   （ConcatFn/GsubFn/GmatchFn/SelectFn/SortFn/PrintFn）。
     public static final boolean LIB_CALLONSTACK =
             System.getProperty("luajvm.libcallonstack") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.libcallonstack"));

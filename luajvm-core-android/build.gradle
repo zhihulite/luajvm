@@ -1,7 +1,5 @@
-// 第二层制品：luajvm-core 的 Android 兼容版。
-//   直接编译 core 源码（JDK 21，无 android.jar 限制），jar 产物经 CoreRewriter 重写，
-//   sniffArtifact（Animal Sniffer）对重写后的 jar 做 API 24 签名核对。
-//   core（第三层）零改动；桌面用途继续用 luajvm-core 原始坐标。
+// luajvm-core 的 Android 兼容版：直接编译 core 源码（JDK 21，无 android.jar），
+// jar 产物经 CoreRewriter 重写，sniffArtifact 对重写后的 jar 做 API 24 签名核对。
 buildscript {
     repositories { mavenCentral() }
     dependencies {
@@ -142,4 +140,9 @@ publishing {
             }
         }
     }
+}
+
+// 发布门禁：制品出仓前必过 API 24 签名核对
+tasks.withType(AbstractPublishToMaven).configureEach {
+    dependsOn tasks.named('sniffArtifact')
 }

@@ -7,8 +7,7 @@
 LuaJVM 是 Lua 5.5.1 C 源码的纯 Java 移植，官方测试套件全部通过。当前发行实现：
 
 1. **reference 执行路径**：逐函数、逐控制流对齐 Lua 5.5.1 C 源码，是语义基线。
-2. FlatTFor 只保留 TFOR（pairs/ipairs 泛型 for）通道 —— 端到端实测只有它有真实收益
-   （pairs 密集负载反超 C）；数值 for 走 FlatIFor，其余循环形态走装箱路径，
+2. FlatTFor 是 TFOR（`pairs`/`ipairs` 泛型 for）通道，数值 for 走 FlatIFor，其余循环形态走装箱路径，
    行为等价由 flatloop_equiv 门禁把关。
 
 文档与说明不得声称不存在的能力（运行时字节码生成、C 后端等，见双平台兼容约束）。
@@ -23,14 +22,14 @@ LuaJVM 是 Lua 5.5.1 C 源码的纯 Java 移植，官方测试套件全部通过
 4. 禁止 GraalVM native image 作为发行实现。
 5. 协程必须兼容 Android；虚拟线程只能作为 HotSpot 可用时的可选实现。
 6. 性能改动必须同时保持 JVM 和 Android 可编译，并通过行为门禁。
-7. **luajvm-android 的 API 面不得超过 `minSdk 24`。** `compileSdk 37` 的 android.jar 把
-   API 25..37 的符号一并交给 javac，而 javac 不看 minSdk，写成新 API 照样编过（`URLEncoder.encode(String, Charset)`
-   这类 API 33 重载在 24..32 的设备上是运行期 `NoSuchMethodError`）。判据只有 Android lint 的
-   `NewApi`（AGP 默认即 fatal，无需在 `lint {}` 里声明），`lintRelease` 已挂到发布路径
-   （`AbstractPublishToMaven`）⇒ 制品出仓前必跑一次。改 android 侧代码后自查一条：
+7. **`luajvm-core-android` 的 API 面不得超过 `minSdk 24`。** 该模块直接按 JDK 21 编译 core 源码
+   （不依赖 android.jar），写成超版本 API 编译照样通过。超版本调用由构建期字节码重写改道到
+   `JavaApiCompat`，重写覆盖不到的由 `sniffArtifact`（Animal Sniffer 对重写后的 jar 做 API 24
+   签名核对）判死；该任务已挂到发布路径（`AbstractPublishToMaven`）⇒ 制品出仓前必跑一次。
+   改 core-android 后自查一条：
 
    ```powershell
-   .\gradlew.bat :luajvm-android:lintRelease
+   .\gradlew.bat :luajvm-core-android:sniffArtifact
    ```
 
 ## C 源码基准
@@ -42,7 +41,7 @@ LuaJVM 是 Lua 5.5.1 C 源码的纯 Java 移植，官方测试套件全部通过
   ltests 的 `MAXINDEXRK=1` 等宏会改变编译产物（`GETFIELD`/`SETFIELD` 与寄存器编码的取舍），
   两种对照不可混用。
 - 热路径（`execute`/`findShortString`/`hashGet`/`resize`/`format` 快路径）的写法不对齐 C
-  （HOT-EXEMPT，A/B 依据在代码注释与 `docs/performance.md`），只核语义。
+  （HOT-EXEMPT，依据见 `docs/performance.md`），只核语义。
 - `*_align.lua` 差分门禁的期望值一律以 `lua55-debug` 实测为准，不得转述 ——
   转述会骗人。
 
@@ -80,7 +79,7 @@ LuaJVM 是 Lua 5.5.1 C 源码的纯 Java 移植，官方测试套件全部通过
 |---|---|
 | **翻译自 C 的类**（core/lib/compiler/vm/ops 等，有 C 对应） | `// ref: <C源文件>` + `// diff: <一句话差异总结>`，位于 package 之前 |
 | **core / tests 中 Java 独有类**（无 C 对应，如 bind/spi/FlatArith/FlatTFor/测试 Runner） | `// java-only: <一句话说明>`——**必须写** |
-| **android 模块** | **无需**任何文件头要求（平台绑定代码） |
+| **core-android 的 compat 包、sample 模块** | **无需**任何文件头要求（平台兼容代码与示例） |
 
 要求：
 - **ref**：列该文件对齐的 C 源文件（`lvm.c`、`lstrlib.c`…）
@@ -129,28 +128,6 @@ LuaJVM 是 Lua 5.5.1 C 源码的纯 Java 移植，官方测试套件全部通过
    就地一行注释说明原因。
 3. javadoc 的 `{@link}` 同理优先短名，类已 import 时不写全限定链接。
 
-## luajvm-android：Lua 可见面的改名硬约束
-
-改任何类名/方法名/字段名前，先想 Lua 脚本是否以字符串引用它。业务 Lua（Hydrogen 的
-`assets/`，586 个文件）经全量 grep 对 `org.luajvm` 的引用恰好 8 处、全在 4 个适配器；
-`AndroidManifest.xml` 与 `res/**/*.xml` 零命中 ⇒ XML 侧对类名零约束。约束只来自
-Lua 的 `import`/`bindClass`/`createProxy` 字符串，与宿主 app 的 Java `extends`。
-
-| 类别 | 具体名字 | 为何禁改 |
-|---|---|---|
-| 类名（Lua 字符串硬编码） | `LuaCustRecyclerAdapter`、`LuaListItemAdapter`、`LuaPagerAdapter`、`LuaPager2Adapter` 及嵌套 `$Creator`／`$…Holder` | `import` + `luajava.createProxy("...$Creator")` |
-| Creator 回调 | `getItemCount`、`getItemViewType`、`onCreateViewHolder`、`onBindViewHolder`、`onViewRecycled` | Lua 表实现、Java 反向调用 |
-| Holder 访问器 | `getViews`／`setViews` | Lua 写 `holder.views`，属性式访问 |
-| 适配器方法 | `LuaPagerAdapter.add`／`set`、`LuaPager2Adapter.add` | Lua 直接调 |
-| `HttpResult` 字段 | `code`、`text`、`bytes`、`headers` | `public final` 字段，改名后 Lua 静默拿 `nil` |
-| 宿主属性 | `getRootDir`、`setDebug`、`getWidth`、`setContentView`、`getSharedData`、`setSharedData` | `activity.rootDir` 等属性式访问 |
-| 字符串键 | `LuaLayout` 全部属性键（`id` 单独出现 700 处）、`loadmenu` 键名、`json.encode/decode` | 键名即 API |
-
-判据是「Lua 走访问器还是走字段」，不是「名字看着像不像公开 API」：`LuaCustRecyclerHolder`
-的字段名 `Tag` 因 Lua 全程只走 `views` 访问器而可改；`getViews` 不可改。
-同理，**零调用不构成死代码证据**——Lua 侧桥接的引用本仓 grep 不可见，
-处置规则见「重构与审计」第 5 条。
-
 ## 宏与动态配置
 
 1. C 源码中通过 `#define` 暴露的可配置项必须映射为运行时配置。
@@ -164,10 +141,9 @@ Lua 的 `import`/`bindClass`/`createProxy` 字符串，与宿主 app 的 Java `e
 2. 允许解耦 Java 特有的平台层，但最终可观察行为必须符合 C 源码。
 3. Java 文件内部若存在重复的 Java-only 功能，可重构为共享实现；不得合并 C 中原本独立的函数。
 4. 所有重构、解耦和不一致点必须写入文档，并比较两种方案在不同场景下的优缺点。
-5. **零调用不是删除依据**：本库是发布制品（`io.github.zhihulite`），使用方可在 Lua 侧经
-   `luajava.bindClass` / `createProxy` / 属性式访问 / 反射桥接任意 public 成员——这些引用
-   不在本仓任何 grep 范围内。零调用的 public 类/方法/字段一律保留，需要时在注释标注
-   "零调用，可能经 Lua 桥接使用"；删除属破坏性 API 变更，须经发布契约评审，不以代码搜索为判据。
+5. **Lua 用不到的就删**：本库只服务自家宿主，不按通用库对外承诺 API。判据是 Lua 侧的实际引用——
+   `import`/`bindClass`/`createProxy` 的字符串与属性式访问在 Java 调用图里看不见，删之前按名字
+   grep 一遍 Lua 源码；两边都搜不到的 public 成员直接删。
 
 ## 性能工作流：先证收益，再写实现
 
@@ -195,53 +171,24 @@ Lua 的 `import`/`bindClass`/`createProxy` 字符串，与宿主 app 的 Java `e
 ## 编译与自动测试
 
 测试任务**自动先编译再执行，无需单独编译**，不构建 JAR：core 侧门禁任务是手写
-JavaExec/Exec（`test { enabled = false }`，Gradle 标准 test 不用）；android 侧的
-`testDebugUnitTest`/`connectedDebugAndroidTest` 由 AGP 装配。
-验证编译与测试**只使用 gradle 任务**（含 Android 侧：`:luajvm-android:compileDebugJavaWithJavac`、
-`:luajvm-android:assembleRelease`），不得用 javac/自拼 classpath 做门禁替代。
-宿主 App 在 zhihulite/Hydrogen，本仓库不含可打包的 application 模块——仪器化测试的 APK
-由 AGP 从 `luajvm-android/src/androidTest` 生成（自 instrument），不是 application 模块。
+JavaExec/Exec（`test { enabled = false }`，Gradle 标准 test 不用）。
+验证编译与测试**只使用 gradle 任务**，不得用 javac/自拼 classpath 做门禁替代。
+测试代码与被测代码同模块（`luajvm-core/src/test`），全部是纯 JVM 用例；需要真实 Android
+运行时的行为不在本仓验证。
 
-**测试代码与被测代码同模块**，没有独立门禁模块：
-core 的测试在 `luajvm-core/src/test`，android 的纯 JVM 测试在 `luajvm-android/src/test`，
-需要设备的在 `luajvm-android/src/androidTest`。
-
-**分两层，判据是「这个用例读什么」而不是「代码属于哪个模块」**：读 `.java` 源码或
-`.class` 常量池的只能留纯 JVM（APK 里没有源码，d8 后没有 class）；只测反射签名与纯算法的
-留纯 JVM（上设备零收益）；**碰真实 Android API 的必须上 APK**——桌面实现与设备实现行为
-不同，留在 JVM 层是负价值，它会让用例恒绿并掩盖缺陷。分层表与逐项判据见 `docs/GATES.md`。
+`sample` 是最小示例 APK（不发布、不带测试），用来确认引擎能在 Android 上打包运行：
 
 ```powershell
-.\gradlew.bat :luajvm-core:runCoreTests       # 第一层：纯 JVM 全量（check 挂的是它）
-.\gradlew.bat :luajvm-android:runAndroidTests # 第二层：真机 APK（需连接设备）
+.\gradlew.bat :sample:assembleDebug
 ```
 
-两条合起来即全量。`runCoreTests` 已含 `:luajvm-android:testDebugUnitTest`，零漏跑：
-android 源码未改动时 compile/单测均 UP-TO-DATE（近零成本）；改了 android 源码时
-这些成本本就是必须支付的验证。
-只跑 android 侧的纯 JVM 部分用手动别名：
-
 ```powershell
-.\gradlew.bat :luajvm-core:androidGates
-```
-
-`runAndroidTests` 前置 `adb uninstall`：全新 `filesDir` 才能测到 assets 解压与 `pm clear`
-语义。设备不在线时直接失败退出，**不得改成静默跳过**——那等于门禁空转。
-
-APK 层含一个端到端页面测试：真实 `LuaActivity` 跑 `androidTest/assets/apk_probe.lua`，
-页面逐项 `pcall` 把结果记进 `RESULT`，Java 侧读表断言。新增覆盖项就往那个页面加一条 `probe`。
-**读 `RESULT` 必须判「是布尔 true」而不是真值**：失败项存的是错误字符串，而 Lua 里非空
-字符串为真，用 `toboolean()` 会把失败读成通过。无障碍服务与通知监听需系统设置手动授权，
-`am instrument` 起不来，那两项只能人工验证。
-
-可分别运行：
-
-```powershell
-.\gradlew.bat :luajvm-core:officialTests     # 29 个官方单文件测试（official_tests/run.lua 聚合入口）
-.\gradlew.bat :luajvm-core:officialAllTests  # luajvm 跑 official_tests/run.lua（RunLuaFile）
-.\gradlew.bat :luajvm-core:lua55DebugTests   # 用 lua55-debug 跑同一聚合入口（对照基准）
-.\gradlew.bat :luajvm-core:luajvmTests         # luajvm_tests/run.lua 聚合入口（Java 绑定测试）
-.\gradlew.bat :luajvm-core:javaApiTests      # Java 公共 API 合约测试
+.\gradlew.bat :luajvm-core:runCoreTests       # 纯 JVM 全量（check 挂的是它）
+.\gradlew.bat :luajvm-core:officialTests      # 官方单文件测试（official_tests/run.lua 聚合入口）
+.\gradlew.bat :luajvm-core:officialAllTests   # luajvm 跑 official_tests/run.lua（RunLuaFile）
+.\gradlew.bat :luajvm-core:lua55DebugTests    # 用 lua55-debug 跑同一聚合入口（对照基准）
+.\gradlew.bat :luajvm-core:luajvmTests        # luajvm_tests/run.lua 聚合入口（Java 绑定测试）
+.\gradlew.bat :luajvm-core:javaApiTests       # Java 公共 API 合约测试
 ```
 
 执行任意单个 Lua 文件（替代手动 `java -cp`）：
@@ -254,27 +201,25 @@ APK 层含一个端到端页面测试：真实 `LuaActivity` 跑 `androidTest/as
 
 1. 使用 **`lua55-debug` 在 debug 模式下运行全部 Lua 5.5 测试**。
 2. 使用 **luajvm 运行同一批测试**，比较输出和退出状态。
-3. 完整套件入口为 `luajvm-core\src\test\resources\official_tests\run.lua`，成功标志为 `final OK !!!`。
-4. 性能或 VM 改动后运行 `:luajvm-core:checkVMExecuteMethodSize`（直接解析 class 二进制，各方法 code_length ≤ 8000 字节；当前 `LuaVM.execute` 余量见 `docs/GATES.md`），验证方法见 `docs/performance.md`。
+3. 完整套件入口为 `luajvm-core\src	estesources\official_testsun.lua`，成功标志为 `final OK !!!`。
+4. 性能或 VM 改动后运行 `:luajvm-core:checkVMExecuteMethodSize`（直接解析 class 二进制，各方法 code_length 不超过 C2 HugeMethodLimit），验证方法见 `docs/performance.md`。
 
 优先回归：`calls.lua`、`db.lua`、`locals.lua`、`coroutine.lua`、`pm.lua` 和完整套件。
 
 `lua55DebugTests` 需要 `build/lua55-debug/lua55-debug-5.5.1.exe`，不随仓库分发。
 缺失时该任务直接报错退出，`runCoreTests` 就地终止、其后门禁根本不跑 ——
-**别把「只有 5 个 PASS」读成通过**。
+**别把后面的任务没跑读成通过**。
 
 保真优先：`T.querytab`、`T.alloccount`、错误文本和整数边界行为必须与 C 一致；
 任何优化不得以牺牲这些可观察行为为代价。
 
 ## 制品发布
 
-- `luajvm-core`、`luajvm-core-android` 和 `luajvm-android` 在 `io.github.zhihulite` 下独立发布，
-  共用 `gradle.properties` 的 `luajvmVersion`。Android 平台层通过 `api` 传递依赖兼容核心。
-- 根 `build.gradle` 的 `publishableModules` 白名单未列名的模块
-  一旦应用 `maven-publish` 即构建失败。
+- 引擎各模块在 `io.github.zhihulite` 下发布，共用 `gradle.properties` 的 `luajvmVersion`。
+- 发布门禁挂在各模块自己的 `build.gradle`（core 先跑核心测试套件，core-android 先跑
+  `sniffArtifact`），不过不出仓。
 - 发布目标是 `zhihulite/maven-repository` 的本地工作副本（`mavenRepoDir`，默认取同级目录），
   写文件后由那个仓库 git push 分发。
-- 宿主 App 在 zhihulite/Hydrogen，本仓库无 application 模块。
 
 ## 工作流程
 

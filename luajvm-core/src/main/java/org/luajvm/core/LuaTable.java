@@ -29,8 +29,7 @@ public class LuaTable extends LuaValue {
     // MODE 序数=3 ⇒ 1 << 3 = 8；为 weakMode() 标志检查预计算
     // java-only: 对齐 C 的 gfasttm flags 位图（ltm.h: gfasttm）
     public static final byte MASK_MODE = (byte) (1 << Metamethod.MODE.ordinal());
-    // java-only: key_tt GC 标记跳过优化的 A/B 开关
-    // -Dluajvm.gckeytt=false 禁用 key_tt 检查（总是调用 markValue）
+    // java-only: -Dluajvm.gckeytt=false 禁用 key_tt 检查（总是调用 markValue）
     static final boolean GC_KEYTT =
             System.getProperty("luajvm.gckeytt") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.gckeytt"));
@@ -1252,7 +1251,7 @@ public class LuaTable extends LuaValue {
         int mode = table.weakMode();
         if (mode == 0) {
             // lgc.c: traversestrongtable  -  无弱引用
-            // java diff: 用 n.key_tt 跳过非可回收键（对齐 C markkey 宏，免解引用 n.key 的 JFR 热点）
+            // java diff: 用 n.key_tt 跳过非可回收键（对齐 C markkey 宏，免解引用 n.key）
             if (table.array_tags != null) {
                 // java diff: 仅标记 T_REF 槽（table/function/userdata/thread），跳过整数/浮点/布尔。
                 byte[] at = table.array_tags;

@@ -4,16 +4,14 @@ luajvm-core 是纯 Java 21 实现，源码直接使用超版本 JVM API（`Input
 `Executable` 反射、`Thread.ofVirtual` 等）。这些 API 在 Android 上最早 API 26/33/35 才有，
 直接消费会在低版本设备 `NoSuchMethodError`。兼容层在**构建期**把它们改写掉，core 源码零改动。
 
-## 三层制品
+## 两个制品
 
 | 坐标 | 内容 | 消费方 |
 |---|---|---|
-| `io.github.zhihulite:luajvm-core` | 纯 Java 21 原始 core | 桌面 JVM（Hydrogen 的 luacTool 预编译等） |
-| `io.github.zhihulite:luajvm-core-android` | core 源码直编（JDK 21，无 android.jar 限制）+ 构建期字节码重写 | Android（经 luajvm-android 传递） |
-| `io.github.zhihulite:luajvm-android` | Android 平台层（host/布局/控件） | Android app |
+| `io.github.zhihulite:luajvm-core` | 纯 Java 21 原始 core | 桌面 JVM |
+| `io.github.zhihulite:luajvm-core-android` | core 源码直编（JDK 21，无 android.jar）+ 构建期字节码重写 | Android app |
 
-依赖链只有一条边不同：`luajvm-android` 依赖 `project(':luajvm-core-android')` 而非 core，
-POM 与 Gradle Module Metadata 的传递坐标天然指向兼容版，消费方零改动。
+两者同包同类名，Android 工程只声明兼容版这一个坐标，classpath 上不会同时出现两份 core。
 
 ## 字节码重写（CoreRewriter，buildSrc）
 
@@ -50,11 +48,11 @@ NewApi 检测被 `LintModelModuleJavaLibraryProject.isAndroidProject() == false`
 | 类 | 排除原因 |
 |---|---|
 | `PackageLib` 的 nio/ProcessHandle | `isWindows()` 守卫的 Windows 死码，Android 不可达 |
-| `LuaThread$1` 的 `Thread.ofVirtual` | 无 SPI 注入时的默认实现；Android 恒注入 `AndroidCoroutineThreads`，永不执行 |
+| `LuaThread$1` 的 `Thread.ofVirtual` | 无 SPI 注入时的默认实现；本制品恒注入 `AndroidCoroutineThreads`，永不执行 |
 | `Record.<init>` | D8 在 app 打 dex 时做 record backport（已实证：最终 APK dex 里 Record 引用为 0） |
 
 ## 协程线程分派（CoroutineThreads SPI）
 
 core 定义 `org.luajvm.spi.CoroutineThreads` 接缝，默认实现虚拟线程（Java 21）；
-`luajvm-android` 经 `META-INF/services` 注入平台线程实现（ART 无虚拟线程）。
+本制品经 `META-INF/services` 注册平台线程实现 `AndroidCoroutineThreads`（ART 无虚拟线程）。
 core 不含任何平台探测（vm.name 判断等），按装配的组合点决定行为。

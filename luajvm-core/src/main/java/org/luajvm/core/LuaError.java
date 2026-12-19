@@ -7,7 +7,7 @@ package org.luajvm.core;
 import java.util.ArrayList;
 
 public class LuaError extends RuntimeException {
-    // java-only: A/B开关 - -Dluajvm.lazysnapshot=false 禁用惰性快照（基线对照），默认开启
+    // java-only: -Dluajvm.lazysnapshot=false 禁用惰性快照（默认开启）
     private static final boolean LAZY_SNAPSHOT =
             Boolean.parseBoolean(System.getProperty("luajvm.lazysnapshot", "true"));
     // luaD_throw  -  Lua侧错误对象

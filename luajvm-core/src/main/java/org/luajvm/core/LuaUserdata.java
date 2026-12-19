@@ -220,9 +220,7 @@ public class LuaUserdata extends LuaValue {
         return c.isInstance(udatamem) ? c.cast(udatamem) : null;
     }
 
-    // java-only: 与 touserdata(Class)/optuserdata(Class,d) 同判据；基类桩恒 false
-    //   会让 isuserdata(Class) 与那两个互相矛盾（loadlayout 构造器缓存、src 的
-    //   Drawable 分支、typeface、getter 的 CharSequence 转字符串全依赖它）
+    // java-only: 与 touserdata(Class)/optuserdata(Class,d) 同判据
     @Override
     public boolean isuserdata(Class<?> c) {
         return c.isInstance(udatamem);

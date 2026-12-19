@@ -122,7 +122,7 @@ def main():
     for pkgcls, desc in sorted(javaonly):
         w(f"| `{pkgcls}` | {desc or '—'} |")
     w("")
-    w("- `luajvm-android` 模块整体为平台绑定层（AGENTS.md 规定无文件头要求），Lua 可见面契约见 AGENTS.md「改名硬约束」。")
+    w("- `luajvm-core-android` 只在 `org/luajvm/android/compat` 下放 Android 兼容代码（协程线程实现与超版本 API 替代），无文件头要求。")
     w("- 门禁任务与判据见 docs/GATES.md。\n")
     w("## 四、再生成\n")
     w("```bash")

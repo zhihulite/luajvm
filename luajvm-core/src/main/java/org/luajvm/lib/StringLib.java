@@ -669,13 +669,13 @@ public class StringLib extends LuaFunction {
 
     // lstrlib.c: str_rep
     // java diff: callOnStack 支持 separator 参数（对齐 C 的 luaL_optlstring(L,3,"",...)）
-    // java-only: -Dluajvm.repopt=true|false（默认开） -  A/B 测试运行时开关
+    // java-only: -Dluajvm.repopt=false 禁用（默认开）
     static class RepFn extends LuaFunction {
         // java-only: rep 快路径优化的运行时开关（默认开）
         private static final boolean REP_OPT =
                 Boolean.parseBoolean(System.getProperty("luajvm.repopt", "true"));
         // java-only: 无分隔符情形的倍增策略  -  O(log n) 次 arraycopy
-        // 而非 O(n)。-Dluajvm.repdouble=false 禁用（A/B 测试）
+        // 而非 O(n)。-Dluajvm.repdouble=false 禁用
         private static final boolean REP_DOUBLE =
                 Boolean.parseBoolean(System.getProperty("luajvm.repdouble", "true"));
 

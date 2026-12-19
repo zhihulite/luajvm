@@ -12,10 +12,10 @@ import java.lang.reflect.Proxy;
 import java.util.Locale;
 
 /**
- * java-only：钉住 {@code org.luajvm.android.proxy.LuaClassProxy} 依赖的两条 Coercion 契约。
+ * java-only：钉住 {@code luajava.override} 宿主代理（类代理分派）依赖的两条 Coercion 契约。
  *
- * <p>{@code LuaClassProxy} 在 {@code luajvm-android}（Android 库）里，其类不在本模块
- * classpath 上，无法直接测；但它的两处缺陷都是**误解了 Coercion 的语义**造成的，
+ * <p>类代理在宿主工程里，其类不在本模块 classpath 上，无法直接测；
+ * 但它的两处缺陷都是**误解了 Coercion 的语义**造成的，
  * 把语义钉在这里，等价于给那两处修复上锁：
  *
  * <ol>

@@ -1,12 +1,10 @@
 // ref: linit.c (luaL_openlibs / loadedlibs[])
-// java-only 归属说明：C 的 linit.c 是**独立编译单元**，位于 lvm/lstate 之上——它是唯一
-//   同时认识"状态"和"全部标准库"的地方，所以 lvm.c 从不 include 任何 l*lib.c。
-//   本类把装配归位到独立包，与 C 的分层一致：
-//     org.luajvm         装配层（本类，= linit.c）
+// java-only: 装配层（= linit.c）是唯一同时认识"状态"和"全部标准库"的地方，独立成包，与 C 的分层一致：
+//     org.luajvm         装配层（本类）
 //       ↑ lib / bind     标准库与 luajava
 //       ↑ vm             解释器与调用协议
 //       ↑ core           值模型与状态
-//   vm/LuaPlatform 只保留 bareGlobals（= lua_newstate）与编译/加载入口，不再 import lib。
+//   vm/LuaPlatform 只有 bareGlobals（= lua_newstate）与编译/加载入口，不 import lib。
 package org.luajvm;
 
 import org.luajvm.bind.JavaLib;

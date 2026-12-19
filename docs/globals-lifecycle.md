@@ -22,19 +22,15 @@
 | 不可变值、无状态库函数、短串驻留表、方法索引（`JavaMethod.cacheable` 判据分层） | 元表、`LuaClosure`、任何持上值或状态的函数 |
 
 规则：**只有不可变值与无状态函数能跨状态共享；一旦持状态就必须唯一归属。**
-迁移这类字段必须**原子**完成——弱键清扫与 GC 记账拆到两个归属域会让完整套件超时。
 
-
-**仍为进程级的可变静态状态**：
-参与 Lua 语义的可变静态已归属 `Globals`；剩余进程级可变静态全部列于下表，
-均不产生可观察的跨状态串扰：
+**进程级可变静态状态**（均不产生可观察的跨状态串扰）：
 
 | 位置 | 字段 | 保持进程级的依据 |
 |---|---|---|
 | `LuaGC` | `luaMemoryLimitBytes`、`afterGCMem`、`allocCountLimit`、`allocFailNext` | 对齐 C 的 `l_memcontrol`（ltests 进程级单例），是测试分配器状态而非 Lua GC 的按状态状态；总量取所有登记状态之和 |
-| `LuaString.Intern` | `table`（`volatile`）、`count`、`LOCK`、`QUEUE`；`LuaString.stringCount`、`initialized` | 短串不可变且不计入字节记账 ⇒ 共享不产生跨状态语义串扰。`stringCount` 进程级正是对齐 C 的 `l_memcontrol.objcount[]`。**槽位持 `SoftReference`，故不再是「永不回收」**——生命周期见「短串驻留表 append-only」一节。**并发保护见下节** |
-| `LuaStates` | `active`（`volatile` 快照数组） | 进程内所有活动 `Globals` 的登记表，字符串/对象分配路径需据此取归属状态。**持 `WeakReference` 且 copy-on-write**，故不保留已被宿主丢弃的状态——见「登记表强引用 Globals」一节 |
-| `IoFile` | `openHandles`（`synchronized`） | 文件系统本身是进程级资源（与 C 的 fd 表同层）。只为 `closeHandlesForName` 服务：Windows 不允许删除仍被打开的文件。**只登记打开的句柄，`close()` 摘除**——见「打开句柄登记表只增不减」一节 |
+| `LuaString.Intern` | `table`（`volatile`）、`count`、`LOCK`、`QUEUE`；`LuaString.stringCount`、`initialized` | 短串不可变且不计入字节记账 ⇒ 共享不产生跨状态语义串扰。`stringCount` 进程级正是对齐 C 的 `l_memcontrol.objcount[]`。槽位持 `SoftReference`；并发保护见下节 |
+| `LuaStates` | `active`（`volatile` 快照数组） | 进程内所有活动 `Globals` 的登记表，字符串/对象分配路径需据此取归属状态。**持 `WeakReference` 且 copy-on-write**，不保留已被宿主丢弃的状态 |
+| `IoFile` | `openHandles`（`synchronized`） | 文件系统本身是进程级资源（与 C 的 fd 表同层）。只为 `closeHandlesForName` 服务：Windows 不允许删除仍被打开的文件。**只登记打开的句柄，`close()` 摘除** |
 | `OsLib` | `currentLocale*`、`tmpCounter`（`AtomicLong`） | C 的 `setlocale` 本身是进程级；`os.tmpname` 计数器同理 |
 | `BaseLib` | `sCwd` | 进程工作目录，C 侧同样是进程级 |
 | `DebugLib`、`LuaGC.dbg_*`、`LuaFunction.functionCount` | — | 纯诊断/计算暂存，不参与 GC 决策与 Lua 可观察行为 |
@@ -52,8 +48,6 @@
 - `CodeGen` float→int 折叠出参：`ThreadLocal<long[]>`（静态出参并发编译互相覆盖）。
 - 适配器表写入：`Globals.runGuarded`——适配器私有 monitor 挡不住 Lua 脚本同时改同一
   张表，真正的互斥单位是 Globals 执行区。
-- `LuaLog.mLogs`：`CopyOnWriteArrayList`（UI 迭代快照免 CME）；`trimIfNeeded` 用
-  `removeIf` 计数删前半段（`removeAll` 会误删同内容的后半段行）。
 
 ## GC 侵入式灰链的单归属约束
 `LuaValue.gclist` 是 `gray`/`grayagain`/`weak`/`allweak`/`ephemeron` 五条链共用的 next 指针，
@@ -68,9 +62,7 @@
 
 ## 与 C 的差别：不要求显式关闭
 
-C 的 `lua_State` 必须由 `lua_close` 销毁，不调是用户 bug。Java 没有析构函数，
-且 Android 每个 Activity 建一个状态、销毁时只丢引用，故本项目的设计目标是
-**丢引用即回收**：
+C 的 `lua_State` 必须由 `lua_close` 销毁。Java 侧的设计目标是**丢引用即回收**：
 
 - 活动状态登记表 `LuaStates` 持 `WeakReference`，注册时顺带剪除已回收条目；
 - `bind/` 的进程级缓存刻意不持带 `ownerGlobals` 的值（见 `JavaObject` 对共享
@@ -132,8 +124,8 @@ try {
 | **丢弃状态时仍有协程处于 `suspended`** | **是** |
 | 不确定脚本是否留下挂起协程 | 是（幂等，多调无害）|
 
-Android 的 `LuaEngine.destroy()` 先运行脚本 `onDestroy`，随后注销任务和代理宿主，
-调用 `Globals.close()`。每个引擎持有自己的 LuaJava 上下文，代理按创建时所在的引擎找宿主。
+宿主销毁时先运行脚本 `onDestroy`，再 `JavaLib.setLuaContext(null)` 与 `Globals.close()`。
+每个状态有自己的 LuaJava 上下文，代理按创建时所在的状态找宿主。
 
 `close()` 和 `invoke`、`execute`、`runGuarded` 共用可重入执行锁。外部线程关闭时会等待
 当前执行区退出，耗时取决于脚本。关闭后取得锁的调用抛出 `LuaError("Globals is closed")`，
@@ -143,22 +135,9 @@ Java 构造器产生的临时包装从声明类取得状态，进入 Lua 表、�
 登记到该状态的 GC。扩展属性和 `debug.getuservalue` 各自独立。类包装及类型元表随状态
 保活，实例属性的键和值在标记阶段一起遍历，清空属性后值可由 Lua GC 回收。
 
-## 实测数据
-
-四组同构负载，只差收尾方式（平台线程模式，对齐 Android）：
-
-| 形态 | 状态可回收 | 线程数 |
-|---|---|---|
-| 挂起后直接丢弃 | 否 | +1 |
-| 挂起后 `coroutine.close(co)` | 是 | 不变 |
-| 挂起后 resume 到底 | 是 | 不变 |
-| 挂起后 `Globals.close()` | 是 | 不变 |
-
-后三行证明 park 线程是唯一的持有者——终止它，一切照常回收。
-
 ## 其它不需要宿主收尾的资源
 
-逐项实测过（19 个特性各建一个状态、跑完丢引用，16 个可回收；不可回收的 3 个全是协程挂起的变体，见上节）：
+以下情况各建一个状态、跑完丢引用后都能回收：
 
 - `debug.sethook` 未清除
 - 带 `__gc` 的对象存活
@@ -170,7 +149,7 @@ Java 构造器产生的临时包装从声明类取得状态，进入 Lua 表、�
 
 | 场景 | 说明 |
 |---|---|
-| pcall/xpcall 的 `pendingError` 会过期 | **已记录并绕开**：`__gc` 等处抛错会遗留 `pendingError`，traceback 若以它作"是否在 handler 内"的判据会读到不相干旧帧链（实测同一门禁跨轮读数漂移）。改用只在 handler 执行期间非空的 `errfuncBaseCi`/`errfuncError` |
+| pcall/xpcall 的 `pendingError` 会过期 | **已记录并绕开**：`__gc` 等处抛错会遗留 `pendingError`，traceback 若以它作"是否在 handler 内"的判据会读到不相干旧帧链。改用只在 handler 执行期间非空的 `errfuncBaseCi`/`errfuncError` |
 | 分代 GC 无 minor→major 机制 | **已记录**（`LuaGC.KGC_GENMAJOR` 注释）：`setParam` 的 MINORMAJOR/MAJORMINOR 两参数因此无效 |
 | hook 内 `coroutine.yield` 不支持 | **已记录**（`LuaVM.traceExec` 注释）：C 置 `CIST_HOOKYIELD` 从 hook 挂起，Java 的 hook 是同步 Java 帧，无法挂起 |
 | `Globals.close()` 不跑剩余 `__gc` | **已记录**（`Globals.close` 注释）：C 的 `lua_close` 会 `callallpendingfinalizers`，宿主若靠 `__gc` 释放句柄须自行显式关闭 |

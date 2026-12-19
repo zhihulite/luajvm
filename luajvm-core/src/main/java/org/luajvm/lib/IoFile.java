@@ -72,7 +72,7 @@ public final class IoFile {
         }
     }
 
-    /** java-only 诊断：当前打开的句柄数（供 {@code IoHandleLeakTest} 断言有界）。 */
+    /** java-only 诊断：当前打开的句柄数。 */
     public static int openHandleCount() {
         synchronized (openHandles) {
             return openHandles.size();

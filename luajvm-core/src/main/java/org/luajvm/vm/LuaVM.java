@@ -44,18 +44,13 @@ public final class LuaVM {
     public static final int LUA_HOOKCOUNT = 3;
     public static final int LUA_HOOKTAILCALL = 4;
 
-    // -- 栈管理 --
-    // ====================================================================
-    // 扁平算术核差分对拍门控(编译期常量)
-    // ====================================================================
-    // false(默认发行)：JIT 对下方 shadow 块做死代码消除，零字节码开销、零回退。
-    // true(验证构建)：每条 int/float 算术快路径除装箱结果外，再用 FlatArith 在
-    //   long+byte 上算一遍影子结果逐位比对，失配即抛（确证扁平核与装箱路径数值一致）。
+    // java-only: -Dluajvm.shadowflat=true 时每条 int/float 算术快路径除装箱结果外，再用 FlatArith
+    //   在 long+byte 上算一遍影子结果逐位比对，失配即抛；默认 false，shadow 块被 JIT 死代码消除。
     static final boolean SHADOW_FLAT = Boolean.getBoolean("luajvm.shadowflat");
-    // OP_SETLIST 内联优化 A/B 开关：默认 true（内联 obj2arr + 单次 barrier）；
-    // false 走 setInt 双重 barrier 路径。用 -Dluajvm.setlistopt=false 关闭。
+    // java-only: OP_SETLIST 内联优化（内联 obj2arr + 单次 barrier）；-Dluajvm.setlistopt=false 走 setInt 路径。
     static final boolean SETLIST_OPT =
             !"false".equalsIgnoreCase(System.getProperty("luajvm.setlistopt"));
+    // -- 栈管理 --
     // ldo.c: luaD_reallocstack
     private static final int STACKERRSPACE = 200;
     // ldo.c: LUAI_MAXSTACK（默认 1000000；测试版 ltests.h 覆盖为 68000）
@@ -73,8 +68,7 @@ public final class LuaVM {
     private LuaVM() {
     }
 
-    // 影子对拍：把装箱结果 r 与 FlatArith 的扁平结果逐位比对。
-    // 仅在 SHADOW_FLAT=true 时调用(否则整块被 DCE)。失配抛错，定位到具体操作数。
+    // 影子对拍：把装箱结果 r 与 FlatArith 的扁平结果逐位比对，失配抛错并定位到具体操作数。
     private static void shadowCheckArith(LuaValue v1, LuaValue v2, BinaryOp op, LuaValue r) {
         // 仅对 int/float 数值快路径对拍；非数值(走元方法)的 r 由装箱路径负责，跳过。
         int t1 = v1.tt_, t2 = v2.tt_;
@@ -1835,7 +1829,7 @@ public final class LuaVM {
 
     // lvm.c: luaV_concat  -  在共享栈上连接值
     // java diff: C 用 copy2buff + luaS_newlstr；Java 用 byte[] + System.arraycopy 直拼
-    // java-only: 整数直写 concat 的 A/B 开关（-Dluajvm.concatintfast=false 走通用 concat）
+    // java-only: 整数直写 concat（-Dluajvm.concatintfast=false 走通用 concat）
     private static final boolean CONCAT_INT_FAST =
             !"false".equalsIgnoreCase(System.getProperty("luajvm.concatintfast"));
 
@@ -2434,7 +2428,6 @@ public final class LuaVM {
             r = LuaArith.apply(op, v1, v2);
         }
         if (r != null) {
-            // 影子对拍：SHADOW_FLAT=false 时整块被 DCE，零开销零回退。
             if (SHADOW_FLAT) shadowCheckArith(v1, v2, op, r);
             stack[ra] = r;
             return true;
@@ -2467,7 +2460,7 @@ public final class LuaVM {
         int tt1 = v1.tt_;
         if (tt1 == LuaValue.LUA_VNUMINT) {
             LuaValue r = LuaInteger.valueOf(((LuaInteger) v1).v + sC);
-            // shadow 对拍: ADDI int 快路径对拍（SHADOW_FLAT=false 时 DCE，零开销）
+            // shadow 对拍: ADDI int 快路径
             if (SHADOW_FLAT) shadowCheckArith(v1, LuaInteger.valueOf((long) sC), BinaryOp.ADD, r);
             stack[ra] = r;
             return true;
@@ -2492,7 +2485,7 @@ public final class LuaVM {
         if (v1.tt_ == LuaValue.LUA_VNUMINT) {
             long a = ((LuaInteger) v1).v;
             LuaValue r = LuaInteger.valueOf(op == BinaryOp.BAND ? a & i2 : op == BinaryOp.BOR ? a | i2 : a ^ i2);
-            // shadow 对拍: 位运算 K 形式 int 快路径对拍
+            // shadow 对拍: 位运算 K 形式 int 快路径
             if (SHADOW_FLAT) shadowCheckArith(v1, kc, op, r);
             stack[ra] = r;
             return true;
@@ -2522,7 +2515,7 @@ public final class LuaVM {
                 default -> 0L;
             };
             LuaValue r = LuaInteger.valueOf(res);
-            // shadow 对拍: 位运算寄存器形式 int 快路径对拍
+            // shadow 对拍: 位运算寄存器形式 int 快路径
             if (SHADOW_FLAT) shadowCheckArith(v1, v2, op, r);
             stack[ra] = r;
             return true;

@@ -171,9 +171,8 @@ public class JavaLib extends LuaFunction {
         }
     }
 
-    // SPI 自动加载 LuaJavaContext。
-    //   Android 端通过 META-INF/services/org.luajvm.spi.LuaJavaContext 注册
-    //   AndroidLuaJavaContext，ServiceLoader 自动发现，无需显式 setLuaContext。
+    // SPI 自动加载 LuaJavaContext：宿主经 META-INF/services/org.luajvm.spi.LuaJavaContext
+    //   注册实现，ServiceLoader 自动发现，无需显式 setLuaContext。
     private void ensureContext() {
         if (mLuaContext == null) mLuaContext = SpiHolder.CONTEXT;
     }
@@ -204,10 +203,7 @@ public class JavaLib extends LuaFunction {
 
     /**
      * java-only: 取指定状态装配的 JavaLib 实例（未装 luajava 时返回 null）。
-     *
-     * <p>{@code Globals.luajavaLib} 的声明类型是 {@link LuaValue} 而非 {@code JavaLib} ——
-     * core 对该字段零方法调用，纯粹是 per-Globals 注册处，写成具体类只会让 {@code core}
-     * 反向依赖 {@code bind}（分层门禁的债务条目）。类型还原集中在此，宿主与测试经本入口取回。
+     * {@code Globals.luajavaLib} 声明为 {@link LuaValue}，core 不依赖 bind；类型还原集中在此。
      */
     public static JavaLib forGlobals(Globals g) {
         return (g != null && g.luajavaLib instanceof JavaLib lib) ? lib : null;
@@ -288,9 +284,8 @@ public class JavaLib extends LuaFunction {
                     try {
                         result = bindClassForName(globals, name);
                     } catch (Exception e) {
-                        // loadlib.c: require 由 luaopen_package 注册为全局（C 侧同样从
-                        //   全局/registry 取，不持 PackageLib 的 Java 引用）。经 globals 调用，
-                        //   bind 与 lib 同级互不依赖（分层门禁）。
+                        // loadlib.c: require 由 luaopen_package 注册为全局（C 侧同样从全局/registry 取，
+                        //   不持 PackageLib 的 Java 引用）。经 globals 调用，bind 与 lib 互不依赖。
                         result = LuaCall.callLua(globals.get("require"), LuaString.newStr(name)).arg1();
                         if (result.isboolean()) result = globals.get(name);
                     }

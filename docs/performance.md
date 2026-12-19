@@ -113,8 +113,8 @@
 | Continuation 第三模式 | 协程密集基准多项反超 C；Android 不可用（内部 API） |
 | callOnStack | 库函数 `runtime_app` 全量栈直调 |
 | analyze 补 OP_GETI | 通道对称性修复，端到端为零 |
-| 预编译字节码加载 | 唯一过准入门槛的冷启动候选；Hydrogen 已用 `-PluaMode=luac` |
-| Android 三项 | LuaLayout 桥接 / JavaClass 按需构建 + 名称索引 / 次级属性直调 |
+| 预编译字节码加载 | 唯一过准入门槛的冷启动候选；宿主可用 `-PluaMode=luac` 发布 |
+| 宿主桥接三项 | 布局表桥接 / JavaClass 按需构建 + 名称索引 / 次级属性直分派 |
 | bind 层四项快路径 | 短串缓存 / 直调 / cacheable 分层 / 内部类按需包装 |
 | cacheable Android 修复 | `getSystemClassLoader()` 非 app loader 致全类误判不可缓存 |
 | 移除 MethodHandle | minSdk 回到 24；ART 上 `Method.invoke` 等价 |
@@ -136,7 +136,7 @@
 | FlatTFor 浮点 / 布尔物化通道 | 安全判据过窄收益不达 / 零覆盖 |
 | OP_FORLOOP 计数槽等五项 | 各自实测无收益或负收益 |
 | 设置页预热 / 剩余候选 | 无收益且引入 janky 帧 / 已证否 |
-| MaxFrame 高模归因 | 长帧是 loadlayout 单帧建 View（Android 侧），引擎属性分派占比极小 |
+| MaxFrame 高模归因 | 长帧是宿主单帧按布局表建 View，引擎属性分派占比极小 |
 | 短串驻留 miss 五候选 | 软引用策略已在最优点 |
 | FlatTFor 存废 | 裁剪而非全删：pairs 通道有真实收益 |
 | gsub / 干净场景 / S3 深挖 | 无单一主成本或全在噪声下，无新达标项 |

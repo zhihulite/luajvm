@@ -19,7 +19,7 @@ final class BindCaches {
      */
     private static final ClassLoader ENGINE_LOADER = engineLoader();
     private static final ClassLoader SYSTEM_LOADER = systemLoader();
-    /** A/B 开关：{@code -Dluajvm.bindloadercache=false} 关闭本缓存，退回逐次判定。 */
+    /** {@code -Dluajvm.bindloadercache=false} 关闭本缓存，退回逐次判定。 */
     private static final boolean ENGINE_LOADER_CACHE =
             System.getProperty("luajvm.bindloadercache") == null
                     || Boolean.parseBoolean(System.getProperty("luajvm.bindloadercache"));
@@ -43,39 +43,11 @@ final class BindCaches {
 
     /**
      * java-only：该类的 {@code ClassLoader} 是否与进程同生命周期（故强引用无害）。
-     *
-     * <p>{@code null} = bootstrap。判据是"cl 出现在某个与进程同寿的 loader 的父链上"，
-     * 该集合取两处并集：
-     * <ol>
-     *   <li><b>本引擎自身所在的 loader</b>（{@code BindCaches.class.getClassLoader()}）
-     *       及其父链。引擎的类就由它加载，故它至少与引擎同寿，强引用它加载的类无害。</li>
-     *   <li>{@code ClassLoader.getSystemClassLoader()} 及其父链（HotSpot 上覆盖
-     *       platform/app loader）。</li>
-     * </ol>
-     *
-     * <p><b>第 1 条在 Android 上不可省</b>：{@code getSystemClassLoader()} 返回的是
-     * libcore 用 {@code java.class.path} 现造的<b>另一个</b> {@code PathClassLoader}
-     * （parent 为 BootClassLoader），与 app 真正的 {@code PathClassLoader} 不是同一实例。
-     * 只沿 system loader 父链走 ⇒ framework 类（android.*／java.*）判 true，
-     * 而全部 app 与库类（material、androidx、app 自身）一律判 false。
-     *
-     * <p>那样会让调用点全部退化：{@code JavaMethod.forMethod} 不缓存 ⇒ 每次
-     * {@code getMethod} 都 {@code new JavaMethod}；{@code JavaClass.ensureMethodIndex}
-     * 不进 {@code SHARED_METHOD_INDEX} ⇒ {@code methodIndex} 只挂在按 {@code Globals}
-     * 缓存的实例上，而 Android 每个 Activity 一个 {@code Globals} ⇒ 每开一次页面就要重新
-     * {@code Class.getMethods()}，该调用在 ART 上极贵且 ART 不缓存结果。
-     *
-     * <p><b>不会因此重新引入泄漏</b>：自定义 loader（热重载／插件化）是以 app loader 为
-     * <b>parent</b> 新建的<b>子</b> loader，而本方法只沿<b>父</b>链向上走，永不命中它们
-     * ⇒ 仍判 false、仍不进进程级表、仍可回收。app 主 loader 本身不可能被回收
-     * （引擎自己的类就在其中），对它加载的类持强引用不产生额外保留。
-     *
-     * <p>不能直接调用 Java 9 的 {@code ClassLoader.getPlatformClassLoader()}：Android
-     * 即使以 Java 21 编译也没有这个运行时方法，会在绑定初始化阶段抛
-     * {@code NoSuchMethodError}。
-     *
-     * <p>A/B 开关 {@code -Dluajvm.bindloadercache=false} 回到只看 system loader 父链的
-     * 判据。
+     * {@code null} = bootstrap；判据是 cl 出现在引擎自身的 loader
+     * （{@code BindCaches.class.getClassLoader()}）或 {@code ClassLoader.getSystemClassLoader()}
+     * 的父链上。Android 上两者是不同的 PathClassLoader，缺一不可；自定义子 loader 不在父链上，
+     * 判 false、可回收。不调 {@code getPlatformClassLoader()}：Android 没有该运行时方法。
+     * {@code -Dluajvm.bindloadercache=false} 时只看 system loader 父链。
      */
     static boolean cacheable(Class<?> c) {
         ClassLoader cl = c.getClassLoader();

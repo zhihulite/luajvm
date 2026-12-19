@@ -39,8 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       契约：真并行且状态互不串扰（全局变量、{@code package.loaded}、GC 记账）。</li>
  * </ol>
  *
- * <p>JVM 上 {@code createProxy} 需要 {@link LuaJavaContext} SPI（Android 端由
- * META-INF/services 注册）。此处注入一个等价的 JDK Proxy 实现，使回调路径与真机一致。
+ * <p>{@code createProxy} 需要 {@link LuaJavaContext} SPI（宿主经 META-INF/services
+ * 注册）。此处注入一个等价的 JDK Proxy 实现，使回调路径与宿主实现一致。
  */
 public final class ConcurrencyScenarioTest {
 

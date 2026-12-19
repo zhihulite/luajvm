@@ -18,18 +18,18 @@ import java.util.Arrays;
 import java.util.concurrent.locks.ReentrantLock;
 
 public final class LuaString extends LuaValue {
-    // java-only: A/B 开关 - -Dluajvm.stropt=false 禁用（基线对照），默认开启
+    // java-only: -Dluajvm.stropt=false 禁用（默认开启）
     //   equals 用 Arrays.equals（HotSpot intrinsify，对齐 C memcmp）；intern 入口转 byte[]
     //   让候选比较走内联路径（对齐 C internshrstr）
     static final boolean STR_OPT =
             System.getProperty("luajvm.stropt") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.stropt"));
-    // java-only: A/B 开关 - -Dluajvm.hashreuse=false 禁用 hash 复用（基线对照用），默认开启
+    // java-only: -Dluajvm.hashreuse=false 禁用 hash 复用（默认开启）
     static final boolean HASH_REUSE =
             System.getProperty("luajvm.hashreuse") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.hashreuse"));
-    // java-only: A/B 开关 - -Dluajvm.strjcache=false 回退"每次 new String(UTF_8)"的
-    //   旧行为（同一份 class 切基线）。默认开启，理由见 asciiState 字段注释。
+    // java-only: -Dluajvm.strjcache=false 时每次 new String(UTF_8)。
+    //   默认开启，机制见 asciiState 字段注释。
     static final boolean STR_JCACHE =
             System.getProperty("luajvm.strjcache") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.strjcache"));
@@ -55,7 +55,6 @@ public final class LuaString extends LuaValue {
      * 短串驻留表状态。独立成 holder 类（initialization-on-demand）：字段在首次访问
      * {@code Intern.xxx} 时才初始化，规避 Metamethod 构造函数经 newStr 反向触发
      * 本类 {@code <clinit>} 的初始化顺序环（否则 table 未就绪即 NPE）。
-     * 回归测试见 {@code ClassInitOrderTest}。
      */
     private static final class Intern {
         // volatile  -  读路径（findShortString）完全无锁无分配：resize/purge 先建满新表
@@ -211,7 +210,7 @@ public final class LuaString extends LuaValue {
 
     private static LuaString newShort(byte[] b, int l, int precomputedHash) {
         if (HASH_REUSE) return new LuaString(b, l, precomputedHash, false);
-        // 基线：走 public 构造器，重算 hash（用于 A/B 对照）
+        // 走 public 构造器，重算 hash
         return new LuaString(b, 0, l);
     }
 
@@ -594,7 +593,7 @@ public final class LuaString extends LuaValue {
         return DOUBLE_HASH ? (((h >>> 15) ^ (h >>> 27)) | 1) : 1;
     }
 
-    // java-only: A/B 开关 -Dluajvm.dblhash=false 回退线性探测（同一份 class 切基线）
+    // java-only: -Dluajvm.dblhash=false 回退线性探测
     private static final boolean DOUBLE_HASH =
             System.getProperty("luajvm.dblhash") == null
                     || Boolean.parseBoolean(System.getProperty("luajvm.dblhash"));
@@ -828,7 +827,7 @@ public final class LuaString extends LuaValue {
     // lstring.c: luaS_eqstr  -  对齐 C 的 memcmp
     // java diff: 用 Arrays.equals（HotSpot intrinsify 逐 8 字节比较，语义等价）
     public static boolean equals(byte[] a, int ai, byte[] b, int bi, int len) {
-        // java diff: STR_OPT 关时回退原始逐字节循环（A/B 基线对照）
+        // java diff: STR_OPT 关时回退原始逐字节循环
         if (STR_OPT) return Arrays.equals(a, ai, ai + len, b, bi, bi + len);
         for (int i = 0; i < len; i++) if (a[ai + i] != b[bi + i]) return false;
         return true;

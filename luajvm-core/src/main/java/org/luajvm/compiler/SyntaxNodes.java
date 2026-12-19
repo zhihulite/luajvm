@@ -224,7 +224,7 @@ public final class SyntaxNodes {
      */
     private static final int KCACHE_RECYCLE_MAX = 512;
 
-    // java-only: A/B 开关 - -Dluajvm.kcacherecycle=false 时一律 clear()、不按高水位丢弃。
+    // java-only: -Dluajvm.kcacherecycle=false 时一律 clear()、不按高水位丢弃。
     private static final boolean KCACHE_RECYCLE =
             System.getProperty("luajvm.kcacherecycle") == null ||
                     Boolean.parseBoolean(System.getProperty("luajvm.kcacherecycle"));

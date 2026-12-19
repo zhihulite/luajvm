@@ -38,7 +38,7 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
      */
     private static final Map<Class<?>, Map<LuaValue, Class<?>>> SHARED_INNER_CLASS_INDEX =
             new ConcurrentHashMap<>();
-    /** A/B 开关：{@code -Dluajvm.bindinnerlazy=false} 回到"一次建全部内部类包装"的行为。 */
+    /** {@code -Dluajvm.bindinnerlazy=false} 时一次建全部内部类包装。 */
     private static final boolean INNER_LAZY =
             System.getProperty("luajvm.bindinnerlazy") == null
                     || Boolean.parseBoolean(System.getProperty("luajvm.bindinnerlazy"));
@@ -163,9 +163,8 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
 
     /**
      * java-only：构造器包装的调用。{@code ctor} 必然是 {@code JavaConstructor} 或其
-     * {@code Overload}（Java 实现的 {@code LuaFunction}），故默认走
-     * {@code LuaCall.callJavaBinding} 直调，省掉一整层 Lua 调用帧
-     * （理由与实测见 {@code LuaCall.callJavaBinding}）。
+     * {@code Overload}（Java 实现的 {@code LuaFunction}），故走 {@code LuaCall.callJavaBinding}
+     * 直调，省掉一整层 Lua 调用帧。
      */
     private Varargs callCtor(LuaValue ctor, Varargs args) {
         if (ctor == null || ctor.isnil())
@@ -292,7 +291,7 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
      * <p><b>只为真正被查到的名字建 {@code JavaClass}</b>：View 子类 public 内部类数量大，
      * 而每个 {@code JavaClass} 构造即分配多张 Map，且按 {@code Globals} 缓存 ⇒ 全量构建
      * 会让每个 Activity 重建一遍并长期挂在 {@code g.javaClassCache} 上。实际需求通常
-     * 只有一个名字（{@code LuaLayout.load} 的 {@code viewClass.get("LayoutParams")}）。
+     * 只有一个名字（如 {@code viewClass.get("LayoutParams")}）。
      *
      * <p>故先建"简名 → Class"的纯元数据索引（沿链 {@code getDeclaredClasses()}）。索引不含
      * {@code JavaClass}、不携带 {@code Globals}，可按 {@link JavaMethod#cacheable} 分层进
@@ -315,7 +314,7 @@ public class JavaClass extends JavaObject implements Coercion.Adapter {
         return hit;
     }
 
-    /** 基线路径（{@code -Dluajvm.bindinnerlazy=false}）：一次把全部内部类包装建出来。 */
+    /** {@code -Dluajvm.bindinnerlazy=false} 时的路径：一次把全部内部类包装建出来。 */
     private JavaClass getInnerClassEager(LuaValue key) {
         if (innerClassMap == null) {
             Map<LuaValue, JavaClass> map = new HashMap<>();

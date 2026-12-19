@@ -14,16 +14,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        exclusiveContent {
-            forRepository { maven { url = 'https://jitpack.io' } }
-            filter {
-                includeModule 'com.github.Baseflow', 'PhotoView'
-                includeModule 'com.github.zhihulite', 'material-components-android'
-            }
-        }
     }
 }
+
 rootProject.name = "luajvm"
 include ':luajvm-core'
 include ':luajvm-core-android'
-include ':luajvm-android'
+include ':sample'

@@ -34,7 +34,7 @@ public class LuaThread extends LuaValue {
     //   Android 宿主注入平台线程实现；core 不含 vm.name 等平台探测
     private static final CoroutineThreads COROUTINE_THREADS = loadCoroutineThreads();
     // java-only: 平台线程的原生栈大小。0 表示使用平台默认值；
-    //   -Dluajvm.corostack=67108864 可切回 64MB 栈做同 class A/B。
+    //   -Dluajvm.corostack=<字节数> 覆盖。
     private static final long PLATFORM_THREAD_STACK =
             Long.getLong("luajvm.corostack", 0L);
 

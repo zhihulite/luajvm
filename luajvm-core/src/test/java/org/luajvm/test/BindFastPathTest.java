@@ -333,7 +333,7 @@ public final class BindFastPathTest {
      * **全部** public 内部类都包装成 {@code JavaClass}——Android View 子类动辄数十个
      * 内部类（{@code RecyclerView} 68 个），每个 {@code JavaClass} 构造时立即分配 9 张 Map，
      * 且按 {@code Globals} 缓存 ⇒ 每个 Activity 重建都要重付一遍。
-     * 实际只有 {@code LuaLayout} 的 {@code viewClass.get("LayoutParams")} 用得上一个名字。
+     * 实际用得上的通常只有 {@code viewClass.get("LayoutParams")} 这一个名字。
      *
      * <p>三组断言：<b>索引完整</b>（与测试自己沿链收集的集合逐一相等，防止惰性化漏项）、
      * <b>取值正确</b>（拿到的就是那个内部类）、<b>数量按开关分向</b>

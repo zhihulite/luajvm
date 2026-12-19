@@ -102,7 +102,7 @@ public final class Parser {
     private static final ThreadLocal<ArrayDeque<FuncState>> FS_POOL =
             ThreadLocal.withInitial(ArrayDeque::new);
     private static final int FS_POOL_MAX = 16;
-    // java-only: A/B 开关 - 复用 Lexer.POOL_ENABLED，-Dluajvm.poollex=false 禁用
+    // java-only: 复用 Lexer.POOL_ENABLED，-Dluajvm.poollex=false 禁用
     private static final boolean POOL_ENABLED = Lexer.POOL_ENABLED;
     private final Lexer ls;
 

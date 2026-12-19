@@ -1,8 +1,5 @@
 // java-only 基准：量化 Java 宿主 -> Java 绑定调用的分派成本。
-//   背景：luajvm:android loadlayout 较慢。
-//   嫌疑是宿主侧的 Java->Java 调用被套进完整 Lua 调用协议（ccall/precall/__call/
-//   prepCallInfo/Varargs 打包/poscall），而对比基线是 LuaValue 虚方法直调。
-//   本基准在 JVM 上隔离测量每条路径的单次成本，用于证明收益上界（"先证收益，再写生产实现"）。
+//   在 JVM 上隔离测量每条路径（完整 Lua 调用协议 / 直调）的单次成本，得出收益上界。
 //
 // 用法（每个用例必须独立进程，避免 JIT 互相污染）：
 //   java -cp <test+core> org.luajvm.test.BindDispatchBench <case> [iters]

@@ -83,9 +83,7 @@ public class JavaApiContractTest {
     }
 
     // isuserdata(Class)/touserdata(Class)/optuserdata(Class,d) 三件套同判据：
-    //   桩实现恒 false 会让 isuserdata(Class) 与另两个互相矛盾
-    //   （loadlayout 构造器缓存、src 的 Drawable 分支、typeface、getter 的
-    //   CharSequence 转字符串全部依赖它）。
+    //   桩实现恒 false 会让 isuserdata(Class) 与另两个互相矛盾。
     static void testUserdataClassParam() {
         StringBuilder sb = new StringBuilder("abc");
         LuaUserdata u = new LuaUserdata(sb);
